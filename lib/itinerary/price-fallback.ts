@@ -9,6 +9,8 @@
  */
 import type { ModelPrompt } from "@/lib/bedrock-model";
 import type { CostClass } from "@/lib/cost-caps";
+import { localToInr } from "@/lib/currency/format";
+import { getRates as defaultGetRates, type FxResult } from "@/lib/currency/fx-service";
 import { MIN_STEP_MS } from "@/lib/itinerary/constants";
 import { sanitizeForPrompt } from "@/lib/itinerary/misc-estimate-shared";
 import { extractFirstJsonObject } from "@/lib/price-validator";
@@ -48,7 +50,11 @@ export interface FallbackDeps {
   now: () => number;
   remainingMs: () => number;
   cache?: FallbackCache;
+  /** INR -> currency rates (units per 1 INR). Only called when a Google localRange needs converting. */
+  getRates?: (symbols: string[]) => Promise<FxResult>;
 }
+
+type GoogleFrom = NonNullable<NonNullable<PriceFallback["google"]>["range"]>["from"];
 
 export interface FallbackOutcome {
   fallback: Map<string, PriceFallback>;
@@ -234,6 +240,40 @@ export async function applyPriceFallback(
     };
     await Promise.all(Array.from({ length: Math.min(LOOKUP_CONCURRENCY, queue.length) }, worker));
 
+    // 1b. Non-INR Google range: convert to INR with a live rate; drop it when no rate.
+    const fromByPlace = new Map<string, GoogleFrom>();
+    const localIds = [...info.entries()].filter(([, v]) => v && !v.range && v.localRange);
+    if (localIds.length > 0) {
+      const rateOf = deps.getRates ?? ((syms: string[]) => defaultGetRates(syms));
+      const rateCache = new Map<string, FxResult>();
+      for (const [id, v] of localIds) {
+        const lr = v?.localRange;
+        if (!v || !lr) continue;
+        try {
+          let fx = rateCache.get(lr.currency);
+          if (!fx) {
+            fx = await rateOf([lr.currency]);
+            rateCache.set(lr.currency, fx);
+          }
+          const rate = fx.available ? fx.rates?.[lr.currency] : undefined;
+          if (typeof rate !== "number" || !Number.isFinite(rate) || rate <= 0 || !fx.date) continue;
+          const lowInr = localToInr(lr.low, rate); // rate = units per 1 INR, so INR = amount / rate
+          const highInr = localToInr(lr.high, rate);
+          if (!Number.isFinite(lowInr) || !Number.isFinite(highInr) || lowInr > highInr) continue;
+          info.set(id, { ...v, range: { lowInr, highInr } });
+          fromByPlace.set(id, {
+            currency: lr.currency,
+            low: lr.low,
+            high: lr.high,
+            rate,
+            rateDate: fx.date,
+          });
+        } catch {
+          /* leave the range dropped */
+        }
+      }
+    }
+
     // 2. Cross-check web candidates against the Google reference.
     for (const s of stops) {
       const c = s.webCandidate;
@@ -271,7 +311,8 @@ export async function applyPriceFallback(
       const g = info.get(s.placeId);
       const entry: PriceFallback = fallback.get(s.placeId) ?? {};
       if (g && g.range) {
-        entry.google = { range: g.range, checkedAt: iso() };
+        const from = fromByPlace.get(s.placeId);
+        entry.google = { range: from ? { ...g.range, from } : g.range, checkedAt: iso() };
       } else if (g && g.level !== null) {
         entry.google = { level: g.level, checkedAt: iso() };
       } else {

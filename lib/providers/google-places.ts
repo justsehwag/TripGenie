@@ -1212,17 +1212,24 @@ export async function searchCandidatesNearby(
 export interface PlacePriceInfo {
   level: import("@/lib/types").GooglePriceLevel | null;
   range: { lowInr: number; highInr: number } | null;
+  /** Original-currency range for a non-INR Google priceRange (never converted here). Omitted when absent. */
+  localRange?: { currency: string; low: number; high: number };
 }
 
 /** Parse a Google Money value into whole INR, or null when not INR / invalid. */
-function parseInrMoney(m: unknown): number | null {
+function parseMoney(m: unknown): { currency: string; amount: number } | null {
   if (typeof m !== "object" || m === null) return null;
   const o = m as { currencyCode?: unknown; units?: unknown };
-  if (o.currencyCode !== "INR") return null;
+  if (typeof o.currencyCode !== "string" || !/^[A-Z]{3}$/.test(o.currencyCode)) return null;
   const raw = typeof o.units === "string" ? o.units : typeof o.units === "number" ? String(o.units) : "0";
   if (!/^\d+$/.test(raw)) return null;
   const n = Number(raw);
-  return Number.isSafeInteger(n) ? n : null;
+  return Number.isSafeInteger(n) ? { currency: o.currencyCode, amount: n } : null;
+}
+
+function parseInrMoney(m: unknown): number | null {
+  const v = parseMoney(m);
+  return v && v.currency === "INR" ? v.amount : null;
 }
 
 /**
@@ -1270,7 +1277,15 @@ export async function fetchPlacePriceInfo(
       const high = parseInrMoney(data.priceRange.endPrice);
       if (low !== null && high !== null && low <= high) range = { lowInr: low, highInr: high };
     }
-    return { level: (level ?? null) as PlacePriceInfo["level"], range };
+    const info: PlacePriceInfo = { level: (level ?? null) as PlacePriceInfo["level"], range };
+    if (range === null && data.priceRange && typeof data.priceRange === "object") {
+      const lo = parseMoney(data.priceRange.startPrice);
+      const hi = parseMoney(data.priceRange.endPrice);
+      if (lo && hi && lo.currency === hi.currency && lo.currency !== "INR" && lo.amount <= hi.amount) {
+        info.localRange = { currency: lo.currency, low: lo.amount, high: hi.amount };
+      }
+    }
+    return info;
   } catch {
     return null;
   } finally {

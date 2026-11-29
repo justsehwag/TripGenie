@@ -8,6 +8,7 @@
  */
 import type { Activity } from "./types";
 import { formatInr } from "./itinerary-inr";
+import type { MoneyFormatter } from "./currency/format";
 
 export type PriceTierKey =
   | "web"
@@ -41,7 +42,18 @@ function isInt(n: unknown): n is number {
   return typeof n === "number" && Number.isFinite(n);
 }
 
-function rangeText(lowInr: number, highInr: number): string {
+/** Amount text: the INR path is unchanged unless a local-mode formatter is given. */
+function moneyText(inr: number, fmt?: MoneyFormatter, kind: "unit" | "total" = "unit"): string {
+  return fmt && fmt.mode === "local" ? fmt.money(inr, kind) : formatInr(inr);
+}
+
+function rangeText(
+  lowInr: number,
+  highInr: number,
+  fmt?: MoneyFormatter,
+  kind: "unit" | "total" = "unit",
+): string {
+  if (fmt && fmt.mode === "local") return fmt.range(lowInr, highInr, kind);
   const lo = Math.max(0, Math.round(lowInr));
   const hi = Math.max(lo, Math.round(highInr));
   if (lo === hi) return formatInr(lo);
@@ -71,22 +83,22 @@ export function priceTierOf(a: Activity | null | undefined): PriceTierKey {
 }
 
 /** Tier, label text and CSS class for one Stop. Total: never throws. */
-export function priceTierText(a: Activity | null | undefined): PriceTierText {
+export function priceTierText(a: Activity | null | undefined, fmt?: MoneyFormatter): PriceTierText {
   const tier = priceTierOf(a);
   const className = CLASS_BY_TIER[tier];
   const fb = a?.priceFallback;
   switch (tier) {
     case "web": {
       const host = typeof a?.sourceHost === "string" && a.sourceHost ? ` · ${a.sourceHost}` : "";
-      return { tier, className, text: `Web price ${formatInr(a?.cost as number)}${host}` };
+      return { tier, className, text: `Web price ${moneyText(a?.cost as number, fmt)}${host}` };
     }
     case "unverified-web": {
       const u = fb!.unverifiedWeb!;
-      return { tier, className, text: `Web price (unverified) ${formatInr(u.inr)}` };
+      return { tier, className, text: `Web price (unverified) ${moneyText(u.inr, fmt)}` };
     }
     case "google-range": {
       const r = fb!.google!.range!;
-      return { tier, className, text: `Google price range ${rangeText(r.lowInr, r.highInr)}` };
+      return { tier, className, text: `Google price range ${rangeText(r.lowInr, r.highInr, fmt)}` };
     }
     case "google-level": {
       const level = fb!.google!.level as number;
@@ -95,18 +107,18 @@ export function priceTierText(a: Activity | null | undefined): PriceTierText {
     }
     case "ai": {
       const r = fb!.ai!;
-      return { tier, className, text: `AI estimate ${rangeText(r.lowInr, r.highInr)}` };
+      return { tier, className, text: `AI estimate ${rangeText(r.lowInr, r.highInr, fmt)}` };
     }
     case "estimate":
-      return { tier, className, text: `Estimated price ${formatInr(a?.cost as number)}` };
+      return { tier, className, text: `Estimated price ${moneyText(a?.cost as number, fmt)}` };
     default:
       return { tier: "none", className, text: NO_PRICE_TEXT };
   }
 }
 
 /** Text for a day that has only range-based prices (no single-value price). */
-export function dayRangeText(lowInr: number, highInr: number): string {
-  return `Estimated range ${rangeText(isInt(lowInr) ? lowInr : 0, isInt(highInr) ? highInr : 0)}`;
+export function dayRangeText(lowInr: number, highInr: number, fmt?: MoneyFormatter): string {
+  return `Estimated range ${rangeText(isInt(lowInr) ? lowInr : 0, isInt(highInr) ? highInr : 0, fmt, "total")}`;
 }
 
 /** Minimal day-cost shape (matches DayCost in trip-cost-aggregate). */
@@ -126,10 +138,11 @@ export function dayCostText(
   days: readonly DayCostLike[] | null | undefined,
   dayNumber: number,
   travellers: number,
+  fmt?: MoneyFormatter,
 ): string {
   const dc = Array.isArray(days) ? days.find((x) => x && x.day === dayNumber) : undefined;
   if (!dc || dc.display === "not-priced") return NOT_PRICED_TEXT;
-  if (dc.display === "range-only") return dayRangeText(dc.rangeLowInr, dc.rangeHighInr);
+  if (dc.display === "range-only") return dayRangeText(dc.rangeLowInr, dc.rangeHighInr, fmt);
   const n = Number.isFinite(travellers) && travellers >= 1 ? Math.trunc(travellers) : 1;
-  return `${formatInr(dc.costInr ?? 0)} for ${n} ${n === 1 ? "traveller" : "travellers"}`;
+  return `${moneyText(dc.costInr ?? 0, fmt, "total")} for ${n} ${n === 1 ? "traveller" : "travellers"}`;
 }

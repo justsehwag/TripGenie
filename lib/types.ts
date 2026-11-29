@@ -237,7 +237,12 @@ export type GooglePriceLevel = 0 | 1 | 2 | 3 | 4;
 export interface PriceFallback {
   google?: {
     level?: GooglePriceLevel;
-    range?: { lowInr: number; highInr: number };
+    range?: {
+      lowInr: number;
+      highInr: number;
+      /** Original local-currency range and the rate used to convert it to INR (optional). */
+      from?: { currency: string; low: number; high: number; rate: number; rateDate: string };
+    };
     checkedAt: string; // ISO
   };
   ai?: { lowInr: number; highInr: number; basis: string; checkedAt: string };

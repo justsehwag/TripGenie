@@ -1,5 +1,6 @@
 import type { CostBreakdown, CostLine } from "@/lib/cost-breakdown";
 import { formatInr } from "@/lib/itinerary-inr";
+import type { MoneyFormatter } from "@/lib/currency/format";
 
 /** Returns the parsed URL only for http/https sources, otherwise null. */
 function parseWebSource(source: string): URL | null {
@@ -29,7 +30,7 @@ function Source({ source }: { source: string }) {
   );
 }
 
-function Line({ line }: { line: CostLine }) {
+function Line({ line, fmt }: { line: CostLine; fmt?: MoneyFormatter }) {
   const priced = line.amountInr !== null;
   return (
     <li
@@ -41,7 +42,11 @@ function Line({ line }: { line: CostLine }) {
       <span className="cost-breakdown__label">{line.label}</span>
       <span className="cost-breakdown__formula">{line.formula}</span>
       <span className="cost-breakdown__amount">
-        {priced ? formatInr(line.amountInr as number) : "not priced"}
+        {priced
+          ? fmt
+            ? fmt.money(line.amountInr as number)
+            : formatInr(line.amountInr as number)
+          : "not priced"}
       </span>
       <Source source={line.source} />
       {line.note ? <span className="cost-breakdown__note">{line.note}</span> : null}
@@ -49,7 +54,13 @@ function Line({ line }: { line: CostLine }) {
   );
 }
 
-export function CostBreakdown({ breakdown }: { breakdown: CostBreakdown }) {
+export function CostBreakdown({
+  breakdown,
+  fmt,
+}: {
+  breakdown: CostBreakdown;
+  fmt?: MoneyFormatter;
+}) {
   return (
     <div className="cost-breakdown">
       <div className="cost-breakdown__head">
@@ -60,12 +71,17 @@ export function CostBreakdown({ breakdown }: { breakdown: CostBreakdown }) {
       </div>
       <ul className="cost-breakdown__lines">
         {breakdown.lines.map((line, i) => (
-          <Line key={`${line.key}-${i}`} line={line} />
+          <Line key={`${line.key}-${i}`} line={line} fmt={fmt} />
         ))}
       </ul>
+      {fmt?.mode === "local" ? (
+        <p className="cost-breakdown__fx-note">Formulas are shown in INR.</p>
+      ) : null}
       <p className="cost-breakdown__total">
         <span className="cost-breakdown__total-label">{breakdown.totalLabel}</span>{" "}
-        <span className="cost-breakdown__total-amount">{formatInr(breakdown.totalInr)}</span>
+        <span className="cost-breakdown__total-amount">
+          {fmt ? fmt.money(breakdown.totalInr, "total") : formatInr(breakdown.totalInr)}
+        </span>
       </p>
     </div>
   );

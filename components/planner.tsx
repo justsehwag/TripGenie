@@ -59,6 +59,8 @@ import { StopDetails } from "@/components/stop-details";
 import { stopKey, isStopOpen, toggleStop, type StopOpenMap } from "@/lib/itinerary/stop-expand";
 import { useMiscEstimates, miscKeyForDay } from "@/components/use-misc-estimate";
 import { MiscLine } from "@/components/misc-line";
+import { useDisplayCurrency } from "@/components/use-display-currency";
+import { CurrencyToggle } from "@/components/currency-toggle";
 import { buildCostBreakdown } from "@/lib/cost-breakdown";
 import { CostBreakdown } from "@/components/cost-breakdown";
 import { aggregateTripCost, toTripPricing } from "@/lib/trip-cost-aggregate";
@@ -1003,7 +1005,11 @@ export default function Planner({ resultsOnly = false }: { resultsOnly?: boolean
       };
     });
     const routeLabel = (route.origin || "-") + " to " + (route.destination || "your destination");
-    const bytes = buildItineraryPdf(state.itinerary.title, routeLabel, days, trip ? toTripPricing(trip) : state.pricing);
+    const pdfPricing = trip ? toTripPricing(trip) : state.pricing;
+    const pdfDisplay = display.choice === "local" && display.fxAvailable && display.currency && display.provider && display.rateDate && display.rate
+      ? { currency: display.currency, rate: display.rate, provider: display.provider, date: display.rateDate }
+      : undefined;
+    const bytes = pdfDisplay ? buildItineraryPdf(state.itinerary.title, routeLabel, days, pdfPricing, pdfDisplay) : buildItineraryPdf(state.itinerary.title, routeLabel, days, pdfPricing);
     const blob = new Blob([bytes as unknown as BlobPart], { type: "application/pdf" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -1194,6 +1200,8 @@ export default function Planner({ resultsOnly = false }: { resultsOnly?: boolean
     [state?.itinerary?.days, miscDestination],
   );
   const misc = useMiscEstimates(miscDays, miscDestination, miscTravellers);
+  // Display-only currency (INR stays canonical). Called unconditionally, before any early return.
+  const display = useDisplayCurrency(miscDestination);
 
   // Cost breakdown (Req 1.5-1.8, 4.x). Built from already-fetched data only.
   const [includeRouteFare, setIncludeRouteFare] = useState(false);
@@ -1251,6 +1259,9 @@ export default function Planner({ resultsOnly = false }: { resultsOnly?: boolean
   }, [state, trip, misc, travellersCount, ctxTravellers, roomsCount, roomsDerived, live.nights, noFlight, liveFare, includeRouteFare]);
   // Road/rail fare the user opted to add; the breakdown includes it, so the summary total must too.
   const selectedFareInr = costBreakdown?.lines.find((l) => l.key === "transport" && l.included)?.amountInr ?? 0;
+  // Summary amounts: INR output is unchanged; converted amounts only when the local choice is active.
+  const fmtSum = display.formatter;
+  const SUM = (n: number) => (fmtSum.mode === "local" ? fmtSum.money(n, "total") : INR(n));
   // Key of the last slot attempt the driver launched (guards StrictMode double effects).
   const launchedRef = useRef("");
   // The Retry the user asked for: days to restore and the busy-flag key.
@@ -1655,21 +1666,22 @@ export default function Planner({ resultsOnly = false }: { resultsOnly?: boolean
                 {route.origin || "-"} to {route.destination}
                 {noFlight && <> · <span className="planner-summary__note" role="note">{GROUND_TRANSPORT_NOTE}</span></>}
               </p>
+              <CurrencyToggle international={display.currency !== null} toggle={display.toggle} choice={display.choice} currency={display.currency} fxAvailable={display.fxAvailable} note={display.note} attribution={display.attribution} />
               <div className="summary-grid" hidden>
               {noFlight ? (
                 <>{state.itinerary.routeFare && <RouteFareLine fare={state.itinerary.routeFare} />}</>
               ) : (
                 <>
-                  <div className="row"><span>Flight (per person, {liveFare.flightLive ? "live" : "estimated"})</span><span>{INR(fare.perPerson)}</span></div>
-                  <div className="row"><span>Flight x {fare.travellers}</span><span>{INR(fare.party)}</span></div>
+                  <div className="row"><span>Flight (per person, {liveFare.flightLive ? "live" : "estimated"})</span><span>{SUM(fare.perPerson)}</span></div>
+                  <div className="row"><span>Flight x {fare.travellers}</span><span>{SUM(fare.party)}</span></div>
                 </>
               )}
-              <div className="row"><span>Stay ({liveFare.stayLive ? `live, ${live.nights} ${live.nights === 1 ? "night" : "nights"}` : "estimated"})</span><span>{INR(state.pricing.stay)}</span></div>
-              <div className="row"><span>{itineraryHasWebDetails(state.itinerary) ? <>{ACTIVITIES_WEB_ONLY_LABEL}<span className="row__suffix"> · {unpricedLabel(unpricedStopCount(state.itinerary.days.flatMap((x) => x.activities)))}</span></> : activitiesLabel(state.itinerary.completeness)}</span><span>{INR(state.pricing.activities)}</span></div>{formatSourceCounts(priceSourceCounts(state.itinerary)) !== "" && <p className="planner-summary__sources">{formatSourceCounts(priceSourceCounts(state.itinerary))}</p>}{state.itinerary.completeness && !isComplete(state.itinerary) && <p className="planner-summary__sources">{TOTAL_NOTE}</p>}
+              <div className="row"><span>Stay ({liveFare.stayLive ? `live, ${live.nights} ${live.nights === 1 ? "night" : "nights"}` : "estimated"})</span><span>{SUM(state.pricing.stay)}</span></div>
+              <div className="row"><span>{itineraryHasWebDetails(state.itinerary) ? <>{ACTIVITIES_WEB_ONLY_LABEL}<span className="row__suffix"> · {unpricedLabel(unpricedStopCount(state.itinerary.days.flatMap((x) => x.activities)))}</span></> : activitiesLabel(state.itinerary.completeness)}</span><span>{SUM(state.pricing.activities)}</span></div>{formatSourceCounts(priceSourceCounts(state.itinerary)) !== "" && <p className="planner-summary__sources">{formatSourceCounts(priceSourceCounts(state.itinerary))}</p>}{state.itinerary.completeness && !isComplete(state.itinerary) && <p className="planner-summary__sources">{TOTAL_NOTE}</p>}
               {state.pricing.gross !== state.pricing.finalPayable && (
-                <div className="row"><span>Gross</span><span>{INR(state.pricing.gross)}</span></div>
+                <div className="row"><span>Gross</span><span>{SUM(state.pricing.gross)}</span></div>
               )}
-              <div className="row row--final"><span>Final payable</span><span>{INR(state.pricing.finalPayable)}</span></div>
+              <div className="row row--final"><span>Final payable</span><span>{SUM(state.pricing.finalPayable)}</span></div>
               </div>
               {state.itinerary.routeFare && (
                 <label className="planner-summary__route-fare-label">
@@ -1686,7 +1698,7 @@ export default function Planner({ resultsOnly = false }: { resultsOnly?: boolean
                 <>
                   <div className="planner-summary__cost">
                     <strong>Final payable</strong>
-                    <span className="planner-summary__cost-amount">{INR(trip ? trip.grandTotalInr + selectedFareInr : costBreakdown.totalInr)}</span>{trip && trip.lowTotalInr !== trip.highTotalInr && <span className="planner-summary__cost-range">{INR(trip.lowTotalInr + selectedFareInr)} – {INR(trip.highTotalInr + selectedFareInr)}</span>}
+                    <span className="planner-summary__cost-amount">{SUM(trip ? trip.grandTotalInr + selectedFareInr : costBreakdown.totalInr)}</span>{trip && trip.lowTotalInr !== trip.highTotalInr && <span className="planner-summary__cost-range">{fmtSum.mode === "local" ? fmtSum.range(trip.lowTotalInr + selectedFareInr, trip.highTotalInr + selectedFareInr, "total") : <>{INR(trip.lowTotalInr + selectedFareInr)} – {INR(trip.highTotalInr + selectedFareInr)}</>}</span>}
                     <button
                       type="button"
                       className="planner-summary__cost-toggle"
@@ -1697,7 +1709,7 @@ export default function Planner({ resultsOnly = false }: { resultsOnly?: boolean
                       Cost breakdown
                     </button>
                   </div>
-                  {trip && trip.composition && <p className="planner-summary__note">{trip.composition}</p>}<div id="planner-cost-breakdown">{costOpen && <CostBreakdown breakdown={costBreakdown} />}</div>
+                  {trip && trip.composition && <p className="planner-summary__note">{trip.composition}</p>}<div id="planner-cost-breakdown">{costOpen && <CostBreakdown breakdown={costBreakdown} fmt={fmtSum} />}</div>
                 </>
               )}
               {/* AI pick justification. */}
@@ -1825,7 +1837,7 @@ export default function Planner({ resultsOnly = false }: { resultsOnly?: boolean
                                     {dayDate && <span className="day-toggle__date">{dayDate}</span>}
                                     <span className="day-toggle__title"><Highlight text={d.title} query={searchQuery} /></span>
                                   </span>
-                                  <span className="day-toggle__meta">{stopsLabel(d.activities.length)}{hasWebDetails(d.activities) ? " · " + unpricedLabel(unpricedStopCount(d.activities)) : ""} · {dayCostText(trip?.days, d.day, travellersCount)}</span>
+                                  <span className="day-toggle__meta">{stopsLabel(d.activities.length)}{hasWebDetails(d.activities) ? " · " + unpricedLabel(unpricedStopCount(d.activities)) : ""} · {dayCostText(trip?.days, d.day, travellersCount, display.formatter)}</span>
                                 </span>
                               </h3>
                               <p className="planner-day__theme"><Highlight text={d.theme} query={searchQuery} /></p>
@@ -1867,10 +1879,10 @@ export default function Planner({ resultsOnly = false }: { resultsOnly?: boolean
                               <Highlight text={a.title} query={searchQuery} />
                             </span>
                             <span className="price-basis stop-row__price">
-                              {["google-range", "google-level", "ai", "unverified-web"].includes(priceTierText(a).tier) ? (<PriceTierLabel activity={a} />) : a.webDetails && a.priceSource !== "web" ? (<PriceCellNote a={a} />) : a.costNote && (a.costClass === "stay-checkin" || a.costClass === "route-transport" || a.costClass === "shopping") ? (
+                              {["google-range", "google-level", "ai", "unverified-web"].includes(priceTierText(a, display.formatter).tier) ? (<PriceTierLabel activity={a} fmt={display.formatter} />) : a.webDetails && a.priceSource !== "web" ? (<PriceCellNote a={a} />) : a.costNote && (a.costClass === "stay-checkin" || a.costClass === "route-transport" || a.costClass === "shopping") ? (
                                 <span className="price-cell__note">{a.costNote}</span>
                               ) : (
-                                <span className="price-group"><span>{a.priceSource === "web" ? webAmountText(a.cost, a.sourceHost ?? "") : formatInr(a.cost)}</span>{" "}
+                                <span className="price-group"><span>{display.formatter.mode === "local" && a.cost !== 0 ? display.formatter.money(a.cost) : a.priceSource === "web" ? webAmountText(a.cost, a.sourceHost ?? "") : formatInr(a.cost)}</span>{" "}
                                 <span className="price-cell__unit">{a.costBasis === "group" ? "per group" : "per person"}</span></span>
                               )}{" "}
                             </span>
@@ -1913,11 +1925,11 @@ export default function Planner({ resultsOnly = false }: { resultsOnly?: boolean
                             </div>
                             );
                             })}
-                          <div className="row">
-                            <span>Day total{hasWebDetails(d.activities) ? " · " + unpricedLabel(unpricedStopCount(d.activities)) : ""}</span>
-                            <span>{dayCostText(trip?.days, d.day, travellersCount)}</span>
+                          <div className="row planner-day__total">
+                            <span className="planner-day__total-label">Day total{hasWebDetails(d.activities) ? " · " + unpricedLabel(unpricedStopCount(d.activities)) : ""}</span>
+                            <span className="planner-day__total-amount">{dayCostText(trip?.days, d.day, travellersCount, display.formatter)}</span>
                           </div>
-                          <MiscLine key={miscKeyForDay(d, miscDestination, miscTravellers)} day={d} result={misc[miscKeyForDay(d, miscDestination, miscTravellers)]} />
+                          <MiscLine key={miscKeyForDay(d, miscDestination, miscTravellers)} day={d} result={misc[miscKeyForDay(d, miscDestination, miscTravellers)]} fmt={display.formatter} />
                           <div className="timeline__actions">
                             {/* Day-level budget edit via refineItinerary — revises
                                 only this day's total, leaving unedited days

@@ -11,18 +11,21 @@ import {
   MISC_UNAVAILABLE_TEXT,
   MISC_WEB_TITLE,
 } from "@/lib/itinerary/misc-estimate-shared";
+import type { MoneyFormatter } from "@/lib/currency/format";
 import type { MiscEntry } from "@/components/use-misc-estimate";
 import { CheckedAt, SourceLink } from "@/components/web-price-bits";
 
 export interface MiscLineProps {
   day: TripDay;
   result: MiscEntry | undefined;
+  /** Optional display formatter; absent means the existing INR output. */
+  fmt?: MoneyFormatter;
 }
 
 const WEB_BADGE_TEXT = priceBadgeText({ priceSource: "web", webDetails: { checked: true } });
 
 /** Presentational "Misc (web prices)" row. Never reads or writes day.total or activity cost. */
-export function MiscLine({ day, result }: MiscLineProps) {
+export function MiscLine({ day, result, fmt }: MiscLineProps) {
   const [open, setOpen] = useState(false);
   const detailId = useId();
   const stops = Array.isArray(day?.activities) ? day.activities.length : 0;
@@ -71,7 +74,7 @@ export function MiscLine({ day, result }: MiscLineProps) {
       <span className="misc-line__label">{MISC_WEB_TITLE}</span>
       {result.status === "ok" ? (
         <>
-          <span className="misc-line__sum">{formatInr(result.sumInr)}</span>
+          <span className="misc-line__sum">{fmt ? fmt.money(result.sumInr, "total") : formatInr(result.sumInr)}</span>
           <span className="misc-line__not-in-total">{MISC_NOT_IN_TOTAL}</span>
         </>
       ) : (
@@ -85,7 +88,7 @@ export function MiscLine({ day, result }: MiscLineProps) {
               {result.items.map((it, i) => (
                 <li className="misc-line__item" key={i + ":" + it.label}>
                   <span>{it.label}</span>
-                  <span>{formatInr(it.amountInr)}</span>
+                  <span>{fmt ? fmt.money(it.amountInr, "unit") : formatInr(it.amountInr)}</span>
                   {it.basis ? <span>{it.basis}</span> : null}
                   <span className="price-badge price-badge--web">{WEB_BADGE_TEXT}</span>
                   <SourceLink url={it.sourceUrl} host={it.sourceHost} />

@@ -45,7 +45,21 @@ const wrap = (value: string, width: number): string[] => {
   return lines.length ? lines : [""];
 };
 
-const money = (n: number): string => "INR " + Math.round(Number(n) || 0);
+const inrMoney = (n: number): string => "INR " + Math.round(Number(n) || 0);
+
+/** Optional display currency. `rate` is units of `currency` per 1 INR. */
+export interface PdfDisplay { currency: string; rate: number; provider: string; date: string }
+
+type MoneyFn = (n: number) => string;
+
+const displayMoney = (d: PdfDisplay): MoneyFn => (n) => {
+  const v = (Number(n) || 0) * d.rate;
+  const code = String(d.currency || "").toUpperCase().replace(/[^A-Z]/g, "");
+  return code + " " + Math.round(Number.isFinite(v) ? v : 0);
+};
+
+const validDisplay = (d?: PdfDisplay): d is PdfDisplay =>
+  !!d && typeof d.currency === "string" && /^[A-Za-z]{3}$/.test(d.currency) && d.currency.toUpperCase() !== "INR" && Number.isFinite(d.rate) && d.rate > 0;
 
 class Canvas {
   ops: string[] = [];
@@ -78,7 +92,7 @@ function chrome(c: Canvas, pageLabel: string): void {
   c.text(PAGE_W - M - 60, 10, 7.5, "F1", SLATE, pageLabel);
 }
 
-function coverContent(title: string, route: string, days: TripDay[], pricing: TripPricing): string {
+function coverContent(title: string, route: string, days: TripDay[], pricing: TripPricing, money: MoneyFn = inrMoney): string {
   const c = new Canvas();
   c.fill(EMERALD).box(0, PAGE_H - 340, PAGE_W, 340);
   c.fill(DEEP).box(0, PAGE_H - 340, PAGE_W, 64);
@@ -113,7 +127,7 @@ function coverContent(title: string, route: string, days: TripDay[], pricing: Tr
   return c.build();
 }
 
-function dayContent(title: string, route: string, day: TripDay): string {
+function dayContent(title: string, route: string, day: TripDay, money: MoneyFn = inrMoney): string {
   const c = new Canvas();
   const headY = PAGE_H - 44 - 78;
   c.fill(EMERALD).box(0, headY, PAGE_W, 78);
@@ -152,7 +166,7 @@ function dayContent(title: string, route: string, day: TripDay): string {
   return c.build();
 }
 
-function summaryContent(title: string, route: string, pricing: TripPricing): string {
+function summaryContent(title: string, route: string, pricing: TripPricing, money: MoneyFn = inrMoney, display?: PdfDisplay): string {
   const c = new Canvas();
   const headY = PAGE_H - 44 - 60;
   c.fill(EMERALD).box(0, headY, PAGE_W, 60);
@@ -185,15 +199,25 @@ function summaryContent(title: string, route: string, pricing: TripPricing): str
   c.text(M + 20, y + 10, 12, "F1", CREAM, "FINAL ITINERARY TOTAL");
   c.text(PAGE_W - M - 150, y + 6, 22, "F2", WHITE, money(pricing.finalPayable));
 
+  if (display) {
+    const code = display.currency.toUpperCase();
+    c.text(M + 14, y - 32, 10, "F2", INK, "Final total in INR: " + inrMoney(pricing.finalPayable));
+    c.text(M + 14, y - 48, 9, "F1", SLATE,
+      "Rate: 1 INR = " + Number(display.rate.toPrecision(6)) + " " + code + "  -  " + (display.provider || "unknown provider") + "  -  " + (display.date || "date unavailable"));
+    if (/ExchangeRate-API/i.test(display.provider || "")) c.text(M + 14, y - 62, 9, "F1", SLATE, "Rates By Exchange Rate API");
+  }
+
   chrome(c, "Summary");
   return c.build();
 }
 
-export function buildItineraryPdf(title: string, route: string, days: TripDay[], pricing: TripPricing): Uint8Array {
+export function buildItineraryPdf(title: string, route: string, days: TripDay[], pricing: TripPricing, display?: PdfDisplay): Uint8Array {
+  const active = validDisplay(display) ? display : undefined;
+  const money = active ? displayMoney(active) : inrMoney;
   const streams: string[] = [
-    coverContent(title, route, days, pricing),
-    ...days.map((d) => dayContent(title, route, d)),
-    summaryContent(title, route, pricing),
+    coverContent(title, route, days, pricing, money),
+    ...days.map((d) => dayContent(title, route, d, money)),
+    summaryContent(title, route, pricing, money, active),
   ];
 
   const objects: string[] = [];
