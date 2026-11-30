@@ -866,6 +866,9 @@ export default function ConciergeHome({
    * transcript; otherwise we toggle listening. Recognized transcripts and errors
    * are handled by the hook's `onResult` callback above.
    */
+  const listening = speech.status === "listening";
+  const micLabel = listening ? "Stop voice input" : "Use voice input";
+
   function handleVoice() {
     if (!speech.supported) {
       setMessages((prev) => [
@@ -1128,13 +1131,26 @@ export default function ConciergeHome({
             <DidYouMeanHint text={draft} onAccept={setDraft} />
             <button
               type="button"
-              className="concierge-mic"
+              className={
+                listening ? "concierge-mic concierge-mic--listening" : "concierge-mic"
+              }
               onClick={handleVoice}
-              aria-label="Use voice input"
-              title="Use voice input"
+              aria-label={micLabel}
+              aria-pressed={listening}
+              title={micLabel}
             >
               <MicIcon />
+              {listening ? (
+                <span className="concierge-mic__eq" aria-hidden="true">
+                  <span />
+                  <span />
+                  <span />
+                </span>
+              ) : null}
             </button>
+            <span className="sr-only" aria-live="polite">
+              {listening ? "Listening\u2026" : ""}
+            </span>
             {/* Bounded in-progress indicator while a planning turn (POST /api/ai)
                 is pending (Req 10.1). Reuses the EXISTING `cta` button with the
                 same `disabled`/`aria-busy` pattern the planner already uses — no

@@ -2769,6 +2769,50 @@ p, h1, h2, h3, li, dd, dt, a, span, .lead, .section-sub,
 }
 .concierge-mic__icon { display: block; flex: 0 0 auto; }
 
+/* Listening state: static colour change, a soft pulsing ring, and three thin
+   equaliser bars beside the glyph. The ring is a pseudo-element and the bars
+   sit in the existing flex row, so the 44px button size never changes. */
+.concierge-mic { position: relative; gap: 4px; }
+.concierge-mic--listening,
+.concierge-mic--listening:hover {
+  background: var(--color-soft-green);
+  border-color: var(--color-primary-green);
+}
+.concierge-mic--listening::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border: 2px solid var(--color-primary-green);
+  border-radius: inherit;
+  pointer-events: none;
+  animation: concierge-mic-pulse 1.4s var(--ease-standard) infinite;
+}
+.concierge-mic__eq {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 14px;
+}
+.concierge-mic__eq span {
+  display: block;
+  width: 3px;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--color-deep-emerald);
+  transform-origin: center;
+  animation: concierge-mic-eq 0.9s var(--ease-standard) infinite alternate;
+}
+.concierge-mic__eq span:nth-child(2) { animation-delay: 0.15s; }
+.concierge-mic__eq span:nth-child(3) { animation-delay: 0.3s; }
+@keyframes concierge-mic-pulse {
+  from { transform: scale(1); opacity: 0.6; }
+  to { transform: scale(1.35); opacity: 0; }
+}
+@keyframes concierge-mic-eq {
+  from { transform: scaleY(0.35); }
+  to { transform: scaleY(1); }
+}
+
 /* ── RIGHT: Live_Trip_Profile panel ("Your new trip") ──────────────────── */
 .concierge-profile {
   display: flex;
@@ -2982,6 +3026,9 @@ p, h1, h2, h3, li, dd, dt, a, span, .lead, .section-sub,
      without an animated tween; the mic hover transition is decorative only. */
   .concierge-progress__fill { transition: none; }
   .concierge-mic { transition: none; }
+  /* Listening: drop the pulse ring and bar motion; keep the static colour. */
+  .concierge-mic--listening::after { animation: none; display: none; }
+  .concierge-mic__eq span { animation: none; }
 }
 
 /* ============================================================================
