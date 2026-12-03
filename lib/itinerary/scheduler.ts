@@ -40,6 +40,8 @@ export interface DaySpec {
   limits: DayLimits;
   /** 540 (09:00), or the flight arrival time on day 1. */
   earliestMin: number;
+  /** placeIds already scheduled on this day (must-see pins). Optional. */
+  pinnedPlaceIds?: string[];
 }
 
 export interface ScheduledStop {
@@ -274,6 +276,7 @@ function scheduleDay(
   available: PlaceCandidate[],
   food: boolean,
   pace: Pace,
+  pinned: readonly PlaceCandidate[] = [],
 ): { picked: PlaceCandidate[]; stops: ScheduledStop[] } {
   const limits = day.limits;
   const n = Math.max(1, Math.min(limits.max, Math.max(limits.min, limits.target)));
@@ -286,9 +289,15 @@ function scheduleDay(
   const mealPool = available.filter((c) => mealKind(c));
   mealTarget = Math.min(mealTarget, n - 1, mealPool.length);
 
-  // Anchor: the best-ranked sight that fits on its own.
+  // Must-see pins first (those that fit together), then the anchor when nothing is pinned.
   const sights: PlaceCandidate[] = [];
-  const anchor = sightPool.find((c) => fitSequence(day, [c]) !== null);
+  for (const c of pinned) {
+    if (sights.length >= limits.max) break;
+    if (mealKind(c)) continue;
+    if (fitSequence(day, [...sights, c]) !== null) sights.push(c);
+  }
+  // Anchor: the best-ranked sight that fits on its own.
+  const anchor = sights.length > 0 ? undefined : sightPool.find((c) => fitSequence(day, [c]) !== null);
   if (anchor) sights.push(anchor);
 
   // Grow by distance from the last Stop.
@@ -349,8 +358,24 @@ export function scheduleBatch(i: ScheduleInput): ScheduleResult {
     const food = wantsFood(i?.interests);
     let available = rank(Array.isArray(i?.pool) ? i.pool : []);
 
+    // Must-see pins: reserved for their own day, never taken by an earlier one.
+    const reservedFor = new Map<string, number>();
     for (const day of days) {
-      const { picked, stops } = scheduleDay(day, available, food, pace);
+      for (const id of Array.isArray(day?.pinnedPlaceIds) ? day.pinnedPlaceIds : []) {
+        if (typeof id === "string" && !reservedFor.has(id)) reservedFor.set(id, day.day);
+      }
+    }
+
+    for (const day of days) {
+      const mine = available.filter((c) => {
+        const owner = reservedFor.get(c.placeId);
+        return owner === undefined || owner === day.day;
+      });
+      const pinIds: string[] = Array.isArray(day?.pinnedPlaceIds) ? day.pinnedPlaceIds : [];
+      const pinned = pinIds
+        .map((id) => mine.find((c) => c.placeId === id))
+        .filter((c): c is PlaceCandidate => !!c);
+      const { picked, stops } = scheduleDay(day, mine, food, pace, pinned);
       const used = new Set(picked.map((c) => c.placeId));
       available = available.filter((c) => !used.has(c.placeId));
       result.days.push({ day: day.day, stops });

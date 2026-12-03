@@ -147,6 +147,9 @@ export function mapDays(input: MapDaysInput): MapDaysResult {
       if (photos.length > 0) {
         act.photos = photos;
         act.photoRef = photos[0];
+        if (typeof c.photoAttribution === "string" && c.photoAttribution !== "" && photos[0] === c.photos[0]) {
+          act.photoAttribution = c.photoAttribution;
+        }
       }
       if (sc.hoursText) act.openingHours = sc.hoursText;
       if (sc.hoursLabel) act.hoursLabel = sc.hoursLabel;

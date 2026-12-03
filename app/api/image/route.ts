@@ -84,6 +84,19 @@ function srcsetUrlsAllowed(srcset: string): boolean {
   });
 }
 
+/** Optional attribution (plain text), included only when non-empty strings. */
+function attributionFields(wiki: { author?: unknown; licence?: unknown }): {
+  author?: string;
+  licence?: string;
+} {
+  const author = typeof wiki.author === "string" ? wiki.author.trim() : "";
+  const licence = typeof wiki.licence === "string" ? wiki.licence.trim() : "";
+  return {
+    ...(author ? { author } : {}),
+    ...(licence ? { licence } : {}),
+  };
+}
+
 function noImage(query: string, reason: WikiReason): NextResponse {
   const headers = TRANSIENT.includes(reason)
     ? CACHE_NONE
@@ -126,6 +139,7 @@ async function respond(parsed: ParsedImageRequest): Promise<NextResponse> {
         representative: isStay,
         source: "resolved",
         ...(srcset ? { srcset } : {}),
+        ...attributionFields(wiki),
       },
       { headers: CACHE_PUBLIC },
     );
@@ -133,7 +147,10 @@ async function respond(parsed: ParsedImageRequest): Promise<NextResponse> {
 
   const result = resolveImage(request, { url: wiki.url, exactProperty: false });
   if (result.source === "local-fallback") return noImage(request.query, "rejected-url");
-  return NextResponse.json(srcset ? { ...result, srcset } : result, { headers: CACHE_PUBLIC });
+  const extra = { ...(srcset ? { srcset } : {}), ...attributionFields(wiki) };
+  return NextResponse.json(Object.keys(extra).length > 0 ? { ...result, ...extra } : result, {
+    headers: CACHE_PUBLIC,
+  });
 }
 
 export async function GET(request: NextRequest): Promise<NextResponse> {

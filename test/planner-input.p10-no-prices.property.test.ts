@@ -15,7 +15,13 @@ import type { DaySpec } from "../lib/itinerary/scheduler";
 
 const RUNS = 150;
 
-const ALLOWED_CANDIDATE_KEYS = ["hours", "lat", "lng", "name", "placeId", "primaryType", "rating"];
+const BASE_CANDIDATE_KEYS = ["hours", "lat", "lng", "name", "placeId", "primaryType", "rating"];
+// Popularity fields are optional: present only when the place has a review count.
+const OPTIONAL_CANDIDATE_KEYS = ["mustSee", "popularityBucket", "reviewCount"];
+function expectCandidateKeys(c: object): void {
+  const keys = Object.keys(c).sort();
+  expect(keys.filter((k) => !OPTIONAL_CANDIDATE_KEYS.includes(k))).toEqual(BASE_CANDIDATE_KEYS);
+}
 const ALLOWED_INPUT_KEYS = ["candidates", "days", "destination"];
 const ALLOWED_DAY_KEYS = [
   "day",
@@ -173,7 +179,7 @@ function expectAllowedShape(user: string, extraTopKeys: string[] = []): void {
     expect(Object.keys(d).sort()).toEqual(ALLOWED_DAY_KEYS);
   }
   for (const c of parsed.candidates as Array<Record<string, unknown>>) {
-    expect(Object.keys(c).sort()).toEqual(ALLOWED_CANDIDATE_KEYS);
+    expectCandidateKeys(c);
   }
 }
 
@@ -282,7 +288,7 @@ describe("Property 10: planner input carries no prices or URLs", () => {
       [gen.candidate],
       "Singapore",
     );
-    expect(Object.keys(input.candidates[0]).sort()).toEqual(ALLOWED_CANDIDATE_KEYS);
+    expectCandidateKeys(input.candidates[0]);
     expectClean(JSON.stringify(input), gen.forbidden);
   });
 });

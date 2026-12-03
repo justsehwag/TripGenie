@@ -292,7 +292,11 @@ describe("Feature: live-travel-pricing, Property 3: Itinerary normalisation keep
           }
 
           expect(out.length).toBeLessThanOrEqual(MAX_FLIGHTS);
-          expect(out.map((f) => f.token)).toEqual(expected);
+          // Selection (best before other, de-dup, cap) is unchanged; output order is now cheapest first.
+          expect(out.map((f) => f.token).sort()).toEqual([...expected].sort());
+          for (let i = 1; i < out.length; i++) {
+            expect(out[i - 1].farePerPerson).toBeLessThanOrEqual(out[i].farePerPerson);
+          }
 
           // Unique tokens in the result.
           expect(new Set(out.map((f) => f.token)).size).toBe(out.length);

@@ -40,6 +40,29 @@ export function usableSrcSet(data: unknown): string | undefined {
   return typeof s === "string" && s.trim() !== "" ? s : undefined;
 }
 
+/** A hero image the hook already resolved this session (for reuse by the PDF export, Req 9.1). */
+export interface ResolvedDestinationImage {
+  url: string;
+  srcset?: string;
+  label: string;
+  author?: string;
+  licence?: string;
+}
+
+const resolvedCache = new Map<string, ResolvedDestinationImage>();
+const resolvedKey = (query: string, slot: number, size: SizeClass) => `destination|${query}|${slot}|${size}`;
+
+/** The image `useDestinationImage` already resolved for these params, or undefined (no network call). */
+export function getResolvedDestinationImage(params: {
+  query: string;
+  slot?: number;
+  size?: SizeClass;
+}): ResolvedDestinationImage | undefined {
+  return resolvedCache.get(resolvedKey(params.query, params.slot ?? 0, params.size ?? "card"));
+}
+
+const optStr = (v: unknown): string | undefined => (typeof v === "string" && v.trim() !== "" ? v : undefined);
+
 /** Fetch a destination photo for a given query + slot; gradient fallback on failure. */
 export function useDestinationImage(
   query: string,
@@ -63,9 +86,19 @@ export function useDestinationImage(
     });
     fetch(`/api/image?${params.toString()}`)
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error(String(res.status)))))
-      .then((data: { url?: string | null; label?: string }) => {
+      .then((data: { url?: string | null; label?: string; author?: string; licence?: string }) => {
         if (cancelled) return;
         const u = usableImageUrl(data);
+        if (u) {
+          const entry: ResolvedDestinationImage = { url: u, label: (data && data.label) || query };
+          const sset = usableSrcSet(data);
+          const author = optStr(data?.author);
+          const licence = optStr(data?.licence);
+          if (sset) entry.srcset = sset;
+          if (author) entry.author = author;
+          if (licence) entry.licence = licence;
+          resolvedCache.set(resolvedKey(query, slot, size), entry);
+        }
         // `url: null` keeps the Image_Fallback; never an <img> with a null src.
         setState({ url: u, srcSet: u ? usableSrcSet(data) : undefined, alt: (data && data.label) || query });
       })

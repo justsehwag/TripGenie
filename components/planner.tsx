@@ -9,7 +9,11 @@ import { resolveTripDates, endFromDays } from "@/lib/itinerary/trip-dates";
 import { durationFromText } from "@/lib/date-intake";
 import { MAX_TRIP_DAYS } from "@/lib/itinerary/constants";
 import { flightOfferFare, type WorkspaceState } from "@/lib/workspace";
-import { buildItineraryPdf } from "@/lib/pdf";
+import { buildItineraryPdf, type ItineraryImages } from "@/lib/pdf";
+import { buildLoadPlan } from "@/lib/pdf-images/plan";
+import { loadItineraryImages, DEFAULT_BUDGETS } from "@/lib/pdf-images/loader";
+import { dropToFitBudget, PDF_MAX_BYTES } from "@/lib/pdf-images/budget";
+import { buildTravelExtras } from "@/lib/pdf-travel-extras";
 import { computeSummary, priceSourceCounts, formatSourceCounts, unpricedStopCount, hasWebDetails, itineraryHasWebDetails } from "@/lib/trip-summary";
 import { classifyFlightAvailability, isNoFlightRoute, GROUND_TRANSPORT_NOTE, type FlightAvailability } from "@/lib/flight-availability";
 import {
@@ -27,7 +31,7 @@ import { illustration } from "@/lib/illustrations";
 import { useTripContext } from "@/components/trip-context";
 import { plannerDecision, type PlanSignal } from "@/lib/history/draft-gating";
 import { saveLocal } from "@/lib/history/local-store";
-import { useDestinationImage } from "@/components/destination-image";
+import { useDestinationImage, getResolvedDestinationImage } from "@/components/destination-image";
 import EditDayPanel from "@/components/edit-day-panel";
 import DayDetailModal from "@/components/day-detail-modal";
 import GamificationPanel from "@/components/gamification-panel";
@@ -37,6 +41,7 @@ import type { Activity, Itinerary, TripContext } from "@/lib/types";
 import { serializeCriteria } from "@/lib/search-criteria";
 import type { LiveHotel } from "@/lib/providers/serpapi-hotels";
 import type { LiveFlight, PriceInsights } from "@/lib/providers/serpapi-flights";
+import { hotelTaxLabel, flightTaxLabel } from "@/lib/tax-labels";
 import { checkedLabel as fmtCheckedLabel, todayIst } from "@/lib/ist-time";
 import { planStartDateWrite } from "@/lib/start-date";
 import { formatTripPreview } from "@/lib/trip-preview";
@@ -418,6 +423,11 @@ export default function Planner({ resultsOnly = false }: { resultsOnly?: boolean
   const [saving, setSaving] = useState(false);
   // Live stays + flights for the generated trip (auto-fetched once ready).
   const [live, setLive] = useState<TripLive>(EMPTY_LIVE);
+  // Export PDF button state (pdf-place-photos Req 7). Task 12.3 renders these.
+  const [exportState, setExportState] = useState<"idle" | "preparing">("idle");
+  const exportStateRef = useRef<"idle" | "preparing">("idle");
+  const [exportMessage, setExportMessage] = useState("");
+  const [exportOversize, setExportOversize] = useState(false);
 
   // Signed-in state comes from the server session (account-session helpers),
   // kept in a ref: null until the first answer arrives.
@@ -991,8 +1001,14 @@ export default function Planner({ resultsOnly = false }: { resultsOnly?: boolean
    * the planner's itinerary days onto the builder's TripDay shape, using each
    * day's own ISO date, or "Day N" when it has none (never today's date).
    */
-  function exportPdf() {
+  async function exportPdf() {
     if (!state) return;
+    if (exportStateRef.current === "preparing") return;
+    exportStateRef.current = "preparing";
+    setExportState("preparing");
+    setExportMessage("");
+    setExportOversize(false);
+    try {
     const days = state.itinerary.days.map((d) => {
       const validDate = typeof d.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d.date) && !Number.isNaN(Date.parse(d.date));
       return {
@@ -1009,7 +1025,55 @@ export default function Planner({ resultsOnly = false }: { resultsOnly?: boolean
     const pdfDisplay = display.choice === "local" && display.fxAvailable && display.currency && display.provider && display.rateDate && display.rate
       ? { currency: display.currency, rate: display.rate, provider: display.provider, date: display.rateDate }
       : undefined;
-    const bytes = pdfDisplay ? buildItineraryPdf(state.itinerary.title, routeLabel, days, pdfPricing, pdfDisplay) : buildItineraryPdf(state.itinerary.title, routeLabel, days, pdfPricing);
+    // Images: reuse the references the app already rendered (Req 9). Loading never blocks the export.
+    const heroQuery = (route.destination || sharedContext.context.destination || "").trim() || state.itinerary.title.trim() || "travel destination";
+    const resolvedHero = getResolvedDestinationImage({ query: heroQuery, slot: 0, size: "cover" });
+    const cheapestStay = (live.stays || []).length
+      ? [...live.stays].sort((a, b) => a.ratePerNight - b.ratePerNight)[0]
+      : null;
+    let images: ItineraryImages | undefined;
+    let oversize = false;
+    try {
+      const plan = buildLoadPlan({
+        days,
+        heroQuery,
+        heroSlot: 0,
+        heroSize: "cover",
+        resolvedHeroUrl: resolvedHero ? { url: resolvedHero.url, srcset: resolvedHero.srcset } : undefined,
+        stayImageUrl: cheapestStay && cheapestStay.thumbnail ? { url: cheapestStay.thumbnail } : undefined,
+      });
+      const loaded = await loadItineraryImages(plan, DEFAULT_BUDGETS, {
+        origin: window.location.origin,
+        heroFallback: { query: heroQuery, slot: 0, size: "cover" },
+      });
+      const fit = dropToFitBudget(
+        { hero: loaded.images.hero, byDay: loaded.images.byDay ?? new Map(), dayCount: days.length },
+        PDF_MAX_BYTES,
+      );
+      oversize = fit.droppedToFit;
+      images = { ...loaded.images, hero: fit.result.hero, byDay: fit.result.byDay };
+    } catch {
+      images = undefined;
+      oversize = false;
+    }
+    const extras = buildTravelExtras({
+      live,
+      trip,
+      fallbackPricing: state.pricing,
+      liveFare,
+      flightAvail,
+      noFlight,
+      roomsCount,
+      travellersCount,
+      routeLabel,
+    });
+    let bytes: Uint8Array;
+    try {
+      bytes = buildItineraryPdf(state.itinerary.title, routeLabel, days, pdfPricing, pdfDisplay, images, extras);
+    } catch {
+      setExportMessage("The PDF could not be created. Please try again.");
+      return;
+    }
     const blob = new Blob([bytes as unknown as BlobPart], { type: "application/pdf" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -1019,6 +1083,13 @@ export default function Planner({ resultsOnly = false }: { resultsOnly?: boolean
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
+    setExportOversize(oversize);
+    setExportMessage("Your PDF has downloaded.");
+    earn("pdf_downloaded");
+    } finally {
+      exportStateRef.current = "idle";
+      setExportState("idle");
+    }
   }
   // Scroll-reveal for the itinerary results (cover + each day-group + side
   // panel). A single IntersectionObserver reveals each `.reveal` node inside the
@@ -1243,8 +1314,13 @@ export default function Planner({ resultsOnly = false }: { resultsOnly?: boolean
         amountInr: liveFare.flightLive ? liveFare.perPerson : null,
         basis: "per-person",
         source: "Live flight search",
+        taxLabel: flightTaxLabel(!liveFare.flightLive),
       },
-      stay: { rateInr: liveFare.stayRate, source: "Live hotel search" },
+      stay: {
+        rateInr: liveFare.stayRate,
+        source: "Live hotel search",
+        taxLabel: hotelTaxLabel(liveFare.stayLive && live.stays.length ? [...live.stays].sort((x, y) => x.ratePerNight - y.ratePerNight)[0].taxStatus : undefined, !liveFare.stayLive),
+      },
       activities: {
         amountInr: trip ? trip.activities.pricedInr : state.pricing.activities,
         webPricedCount: priceSourceCounts(state.itinerary).web,
@@ -1256,7 +1332,7 @@ export default function Planner({ resultsOnly = false }: { resultsOnly?: boolean
       misc: miscSum > 0 ? { sumInr: miscSum, source: "Web prices" } : null,
       discount: state.pricing.discount > 0 ? { code: state.pricing.coupon, amountInr: state.pricing.discount } : null,
     });
-  }, [state, trip, misc, travellersCount, ctxTravellers, roomsCount, roomsDerived, live.nights, noFlight, liveFare, includeRouteFare]);
+  }, [state, trip, misc, travellersCount, ctxTravellers, roomsCount, roomsDerived, live.nights, live.stays, noFlight, liveFare, includeRouteFare]);
   // Road/rail fare the user opted to add; the breakdown includes it, so the summary total must too.
   const selectedFareInr = costBreakdown?.lines.find((l) => l.key === "transport" && l.included)?.amountInr ?? 0;
   // Summary amounts: INR output is unchanged; converted amounts only when the local choice is active.
@@ -1634,12 +1710,18 @@ export default function Planner({ resultsOnly = false }: { resultsOnly?: boolean
               <button
                 type="button"
                 className="btn planner-export-btn"
-                onClick={exportPdf}
-                aria-label="Export this itinerary as a PDF"
+                onClick={() => { void exportPdf(); }}
+                aria-disabled={exportState === "preparing"}
+                aria-busy={exportState === "preparing"}
+                aria-label={exportState === "preparing" ? undefined : "Export this itinerary as a PDF"}
                 title="Export as PDF"
               >
-                Export PDF
+                {exportState === "preparing" ? "Preparing PDF…" : "Export PDF"}
               </button>
+              <span className="sr-only" role="status" aria-live="polite">
+                {exportMessage}
+                {exportMessage && exportOversize ? " Heads up: this PDF is larger than 8 MB." : ""}
+              </span>
               <button
                 type="button"
                 className="icon-btn planner-save-icon"
@@ -1744,6 +1826,7 @@ export default function Planner({ resultsOnly = false }: { resultsOnly?: boolean
                       <div className="planner-summary__pick">
                         <span className="planner-summary__pick-tag">AI pick · Stay</span>
                         <span className="planner-summary__pick-name">{bestStay.name}</span>
+                        <span className="planner-summary__pick-why">{hotelTaxLabel(bestStay.taxStatus, false)}</span>
                         {stayBits.length > 0 && <span className="planner-summary__pick-why">{stayBits.join(" · ")}</span>}
                       </div>
                     )}
@@ -1751,6 +1834,7 @@ export default function Planner({ resultsOnly = false }: { resultsOnly?: boolean
                       <div className="planner-summary__pick">
                         <span className="planner-summary__pick-tag">AI pick · Flight</span>
                         <span className="planner-summary__pick-name">from {INR_FMT.format(bestFlight.farePerPerson)} / person</span>
+                        <span className="planner-summary__pick-why">{flightTaxLabel(false)}</span>
                         {flightBits.length > 0 && <span className="planner-summary__pick-why">{flightBits.join(" · ")}</span>}
                       </div>
                     )}
@@ -1997,7 +2081,8 @@ export default function Planner({ resultsOnly = false }: { resultsOnly?: boolean
                     {live.stays.length > 0 ? (
                       <p className="trip-live__card-meta">
                         {live.stays.length} live {live.stays.length === 1 ? "stay" : "stays"} for your dates {"·"} from{" "}
-                        <strong>{INR_FMT.format(Math.min(...live.stays.map((h) => h.ratePerNight)))}</strong> / night
+                        <strong>{INR_FMT.format(Math.min(...live.stays.map((h) => h.ratePerNight)))}</strong> / night{" "}
+                        <small className="tax-label">{hotelTaxLabel([...live.stays].sort((a, b) => a.ratePerNight - b.ratePerNight)[0].taxStatus, false)}</small>
                       </p>
                     ) : (
                       <p className="trip-live__card-meta">Open the full stays search for live prices.</p>
@@ -2022,7 +2107,8 @@ export default function Planner({ resultsOnly = false }: { resultsOnly?: boolean
                     {live.flights.length > 0 ? (
                       <p className="trip-live__card-meta">
                         {live.flights.length} live {live.flights.length === 1 ? "fare" : "fares"} for your route {"·"} from{" "}
-                        <strong>{INR_FMT.format(Math.min(...live.flights.map((f) => f.farePerPerson)))}</strong> / person
+                        <strong>{INR_FMT.format(Math.min(...live.flights.map((f) => f.farePerPerson)))}</strong> / person{" "}
+                        <small className="tax-label">{flightTaxLabel(false)}</small>
                       </p>
                     ) : (
                       <p className="trip-live__card-meta">Open the full flights search for live fares.</p>

@@ -49,6 +49,7 @@ function Line({ line, fmt }: { line: CostLine; fmt?: MoneyFormatter }) {
           : "not priced"}
       </span>
       <Source source={line.source} />
+      {line.taxLabel && priced ? <small className="tax-label">{line.taxLabel}</small> : null}
       {line.note ? <span className="cost-breakdown__note">{line.note}</span> : null}
     </li>
   );

@@ -5,6 +5,7 @@ import {
   clearHotelRateCache,
   fetchHotelOffers,
   normalizeHotel,
+  normalizeOffer,
   safeHttpsUrl,
   searchHotelRates,
   validateHotelQuery,
@@ -264,5 +265,40 @@ describe("serpapi-hotels: properties", () => {
       ),
       { numRuns: 200 },
     );
+  });
+});
+
+describe("serpapi-hotels: taxStatus", () => {
+  const hotel = (rate: Record<string, number>) =>
+    normalizeHotel({ name: "H", property_token: "TOKEN_TAX_1", rate_per_night: rate });
+  const offer = (rate: Record<string, number>) =>
+    normalizeOffer({ source: "Booking.com", link: "https://booking.example.com/x", rate_per_night: rate });
+
+  it("is included when extracted_after_taxes_fees is present", () => {
+    const h = hotel({ extracted_lowest: 5000, extracted_before_taxes_fees: 4500, extracted_after_taxes_fees: 5600 });
+    expect(h?.taxStatus).toBe("included");
+    expect(h?.ratePerNight).toBe(5600);
+    expect(h?.ratePerNightBeforeTaxes).toBe(4500);
+    expect(offer({ extracted_after_taxes_fees: 5600 })?.taxStatus).toBe("included");
+  });
+
+  it("is excluded-possible with only extracted_lowest", () => {
+    const h = hotel({ extracted_lowest: 5000 });
+    expect(h?.taxStatus).toBe("excluded-possible");
+    expect(h?.ratePerNight).toBe(5000);
+    expect(offer({ extracted_lowest: 5000 })?.taxStatus).toBe("excluded-possible");
+  });
+
+  it("is excluded-possible with only extracted_display_price", () => {
+    const h = hotel({ extracted_display_price: 4200 });
+    expect(h?.taxStatus).toBe("excluded-possible");
+    expect(h?.ratePerNight).toBe(4200);
+    expect(offer({ extracted_display_price: 4200 })?.taxStatus).toBe("excluded-possible");
+  });
+
+  it("treats a non-positive after-taxes value as not included", () => {
+    const h = hotel({ extracted_after_taxes_fees: 0, extracted_lowest: 3000 });
+    expect(h?.taxStatus).toBe("excluded-possible");
+    expect(h?.ratePerNight).toBe(3000);
   });
 });

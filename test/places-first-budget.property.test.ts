@@ -14,7 +14,7 @@ import type { ResearchConfig } from "@/lib/web-pricing/service";
 
 const SEARX_OFF: ResearchConfig = { enabled: false, baseUrl: "", secretHeader: null };
 const NUM_RUNS = 120;
-const PLANNED_FLOW_CAP = 7; // 4 text + 1 nearby + 2 widening steps (the centre lookup is not counted)
+const PLANNED_FLOW_CAP = 8; // 1 landmark + 4 text + 1 nearby + 2 widening steps (the centre lookup is not counted)
 const CENTRE = { lat: 15.4989, lng: 73.8278 };
 const T0 = 5_000_000;
 
@@ -207,7 +207,8 @@ function plannedCount(s: Scenario, range: { fromDay: number }, centreOk: boolean
     interests: s.interests,
     batchIndex: Math.max(0, Math.floor((range.fromDay - 1) / BATCH_DAYS)),
   });
-  return plan.textQueries.length + (centreOk ? 1 : 0);
+  // +1: the landmark Text Search ("top tourist attractions in <destination>") sent with the first group.
+  return 1 + plan.textQueries.length + (centreOk ? 1 : 0);
 }
 
 beforeEach(() => {

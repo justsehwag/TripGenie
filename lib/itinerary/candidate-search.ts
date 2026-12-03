@@ -155,6 +155,8 @@ export interface CandidateSearchDeps {
   cache?: CandidateCache;
   now?: () => number;
   budget: PlacesBudget;
+  /** Landmark results store. Default: the process-wide `landmarkCache`. */
+  landmarks?: Map<string, PlaceCandidate[]>;
 }
 
 // One in-flight map per budget, so sharing is limited to one batch.
@@ -221,6 +223,52 @@ async function cachedSearch(
 export function searchText(query: string, d: CandidateSearchDeps): Promise<PlaceCandidate[] | null> {
   const key = textCacheKey(query);
   return cachedSearch(key, d, () => searchCandidatesText(query, d.fetchImpl));
+}
+
+// ---------------------------------------------------------------------------
+// Landmark search (popular-places-cheap-flights, Requirements 2.1 to 2.4)
+// ---------------------------------------------------------------------------
+
+/** Most landmark candidates passed on (one Text Search page is at most 20). */
+export const MAX_CANDIDATES_SENT = 20;
+
+/** Landmark results by normalized destination. Successful lookups only (an empty list counts). */
+export const landmarkCache: Map<string, PlaceCandidate[]> = new Map();
+
+export function landmarkCacheKey(destination: string): string {
+  return typeof destination === "string" ? destination.trim().replace(/\s+/g, " ").toLowerCase() : "";
+}
+
+/**
+ * One Text Search for "top tourist attractions in <destination>". Cache hit
+ * costs no budget; a miss goes through searchText, so it reserves one request
+ * on `d.budget` like any other search. Never throws: any failure, a refused
+ * budget or an empty destination returns [] and is not cached.
+ */
+export async function searchLandmarks(destination: string, d: CandidateSearchDeps): Promise<PlaceCandidate[]> {
+  try {
+    const key = landmarkCacheKey(destination);
+    if (key === "") return [];
+    const store = d?.landmarks ?? landmarkCache;
+    const hit = store.get(key);
+    if (hit) {
+      d?.budget?.noteCacheHit();
+      return hit.slice();
+    }
+    const found = await searchText(`top tourist attractions in ${key}`, d);
+    if (!found) return [];
+    const capped = found.slice(0, MAX_CANDIDATES_SENT);
+    store.delete(key);
+    store.set(key, capped.slice());
+    while (store.size > VERIFY_CACHE_MAX) {
+      const oldest = store.keys().next();
+      if (oldest.done) break;
+      store.delete(oldest.value);
+    }
+    return capped;
+  } catch {
+    return [];
+  }
 }
 
 export function searchNearby(

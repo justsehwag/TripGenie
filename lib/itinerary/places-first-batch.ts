@@ -25,6 +25,7 @@ import { BATCH_DIAG_TAG, BATCH_LOG_TAG, formatBatchDiag, type DiagInput } from "
 import {
   candidateCache as sharedCandidateCache,
   createPlacesBudget,
+  searchLandmarks,
   searchNearby,
   searchText,
   type CandidateCache,
@@ -51,9 +52,10 @@ import { applyPriceFallback, type FallbackOutcome, type FallbackStopInput } from
 import { interestRow } from "./place-categories";
 import { nameKey } from "./place-key";
 import { buildPlannerInput, selectPlannerCandidates } from "./planner";
+import { mergePinnedIntoPlannerDays, planPins, type PinCandidate } from "./plan-trip";
 import type { PlanContext } from "./plan-check";
 import { runPlanner, type PlannerState } from "./plan-run";
-import { mealKind, parseArrivalMin, scheduleBatch, type DaySpec, type ScheduleResult } from "./scheduler";
+import { fitSequence, mealKind, parseArrivalMin, scheduleBatch, type DaySpec, type ScheduleResult } from "./scheduler";
 import { destinationCentre } from "./verification-cache";
 
 export interface PlacesFirstDeps {
@@ -122,6 +124,19 @@ function categoriesFor(interests: readonly unknown[] | undefined): string[] | un
   return types;
 }
 
+// Landmark results live next to an injected candidate cache (so a test cache isolates them
+// too); without one, the process-wide landmark cache is used.
+const landmarkStores = new WeakMap<CandidateCache, Map<string, PlaceCandidate[]>>();
+function landmarksFor(cache: CandidateCache | undefined): Map<string, PlaceCandidate[]> | undefined {
+  if (!cache) return undefined;
+  let m = landmarkStores.get(cache);
+  if (!m) {
+    m = new Map();
+    landmarkStores.set(cache, m);
+  }
+  return m;
+}
+
 function mergePool(pool: PlaceCandidate[], extra: readonly PlaceCandidate[] | null, seen: Set<string>): void {
   if (!extra) return;
   for (const c of extra) {
@@ -181,7 +196,13 @@ async function execute(
     now,
   });
   tally.budget = budget;
-  const sd = { fetchImpl: deps.fetchImpl, cache: deps.candidateCache ?? sharedCandidateCache, now, budget };
+  const sd = {
+    fetchImpl: deps.fetchImpl,
+    cache: deps.candidateCache ?? sharedCandidateCache,
+    now,
+    budget,
+    landmarks: landmarksFor(deps.candidateCache),
+  };
 
   let attempts = 0;
   let failures = 0;
@@ -222,8 +243,14 @@ async function execute(
   const plan: CandidatePlan = planCandidateQueries({ destination, interests, batchIndex });
   const pool: PlaceCandidate[] = [];
   const seen = new Set<string>();
+  // Landmarks (one cached Text Search per destination) start first, so they reserve Places
+  // budget before the day searches, and join the pool of every day ahead of them.
+  // A failure or an empty answer ([]) leaves the pool as it was.
+  const landmarks = searchLandmarks(destination, sd);
+  flights.push(landmarks);
   const searches: Promise<PlaceCandidate[] | null>[] = plan.textQueries.map((q) => track(searchText(q, sd)));
   if (centre) searches.push(track(searchNearby(centre, plan.nearbyRadiusM, plan.nearbyTypes, sd)));
+  mergePool(pool, await landmarks, seen);
   for (const found of await Promise.all(searches)) mergePool(pool, found, seen);
 
   // 5-7. Filter, schedule, widen.
@@ -231,6 +258,30 @@ async function execute(
   const categories = categoriesFor(interests);
   const specs = buildSpecs(req, totalDays);
   const pace = resolvePace(context.pace);
+
+  // Must-see pins for the days still to plan in the whole trip (this request's days and later),
+  // computed once here so the scheduler, the planner and every repair share them.
+  const pinsByDay = new Map<number, PinCandidate[]>();
+  try {
+    const tripLeft = Math.max(req.dayCount, totalDays - req.fromDay + 1);
+    const tripSpecs = buildSpecs({ ...req, dayCount: tripLeft }, totalDays);
+    const first = filterCandidates(pool, { destination, centre, usedKeys, categories });
+    const pins = planPins({
+      pool,
+      kept: first.kept,
+      tripSpecs,
+      usedKeys,
+      batchDays: specs.map((s) => s.day),
+      fits: (d, ordered) => fitSequence(d, ordered) !== null,
+    });
+    for (const [day, list] of pins) pinsByDay.set(day, list);
+    for (const s of specs) {
+      const ids = (pinsByDay.get(s.day) ?? []).map((c) => c.placeId);
+      if (ids.length > 0) s.pinnedPlaceIds = ids;
+    }
+  } catch {
+    pinsByDay.clear();
+  }
   let kept: PlaceCandidate[] = [];
   let schedule: ScheduleResult = { days: [], shortDays: [], emptyDays: [] };
   const run = (): void => {
@@ -271,7 +322,29 @@ async function execute(
   }
 
   // 9. Planner (one call, at most one repair). The deterministic plan is the fallback.
-  const sent = selectPlannerCandidates(kept, specs.length);
+  // Pinned stops always travel in the sent set, ahead of the other candidates.
+  const pinnedAll = specs.flatMap((s) => pinsByDay.get(s.day) ?? []);
+  const pinnedIds = new Set(pinnedAll.map((c) => c.placeId));
+  // Pinned stops always travel in the sent set; the order of the other candidates is kept.
+  let sent = selectPlannerCandidates(kept, specs.length);
+  const missing = selectPlannerCandidates(
+    pinnedAll.filter((c) => !sent.some((s) => s.placeId === c.placeId)),
+    specs.length,
+  );
+  if (missing.length > 0) {
+    const room = Math.max(0, sent.length - missing.length);
+    const others = sent.filter((c) => !pinnedIds.has(c.placeId));
+    const keepPinned = sent.filter((c) => pinnedIds.has(c.placeId));
+    sent = [...keepPinned, ...others.slice(0, Math.max(0, room - keepPinned.length)), ...missing];
+  }
+  const sentIds = new Set(sent.map((c) => c.placeId));
+  const pinsForMerge = new Map<number, PlaceCandidate[]>();
+  for (const [day, list] of pinsByDay) {
+    const inSent = list.filter((c) => sentIds.has(c.placeId));
+    if (inSent.length > 0) pinsForMerge.set(day, inSent);
+  }
+  const maxByDay = new Map(specs.map((s) => [s.day, s.limits.max] as const));
+  const specByDay = new Map(specs.map((s) => [s.day, s] as const));
   const planCtx: PlanContext = {
     days: specs.map((spec) => ({
       spec,
@@ -285,6 +358,17 @@ async function execute(
     invokeModel: deps.invokeModel,
     now,
     deadline: fullDeadline,
+    transformRaw:
+      pinsForMerge.size > 0
+        ? (raw) =>
+            mergePinnedIntoPlannerDays(raw, pinsForMerge, sent, {
+              maxStops: maxByDay,
+              fits: (day, ordered) => {
+                const s = specByDay.get(day);
+                return !s || fitSequence(s, ordered) !== null;
+              },
+            })
+        : undefined,
   });
   tally.planner = planned.state;
   tally.repaired = planned.repaired;

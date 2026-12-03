@@ -226,6 +226,8 @@ export interface Activity {
   hoursLabel?: HoursLabel;
   /** Places photo resource names for this Stop, at most 3; photoRef equals photos[0] (optional). */
   photos?: string[];
+  /** Places author credit for photos[0] (PhotoRef.attribution), when Places gave one (optional). */
+  photoAttribution?: string;
   /** Web details; present on every Stop built by the places-first flow (optional). */
   webDetails?: WebDetails;
   /** Google price data, AI estimate or unverified web price when no verified web price exists (optional). */

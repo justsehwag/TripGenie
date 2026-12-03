@@ -27,7 +27,32 @@ export type WikiReason =
   | "upstream-error"
   | "no-representative-image";
 
-export type WikiImageResult = { url: string; srcset?: string } | { url: null; reason: WikiReason };
+export type WikiImageResult =
+  | { url: string; srcset?: string; author?: string; licence?: string }
+  | { url: null; reason: WikiReason };
+
+const EXTMETADATA_MAX_CHARS = 200;
+const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+
+/**
+ * Pure. Plain text from an untrusted Wikimedia extmetadata HTML value: tags removed, common
+ * entities decoded, whitespace collapsed, capped at 200 chars. undefined when nothing remains.
+ */
+export function plainExtmetadata(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  let s = value.slice(0, 5000).replace(/<[^>]*>/g, " ");
+  s = s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) => {
+    if (e[0] === "#") {
+      const code = e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : " ";
+    }
+    return ENTITIES[e.toLowerCase()] ?? m;
+  });
+  // Decoded text must not reintroduce markup.
+  s = s.replace(/[<>]/g, " ").replace(/\s+/g, " ").trim();
+  if (s.length > EXTMETADATA_MAX_CHARS) s = s.slice(0, EXTMETADATA_MAX_CHARS).trim();
+  return s === "" ? undefined : s;
+}
 
 export interface WikiDeps {
   /** Size class that decides the 1x and 2x widths. Default "card". */
@@ -263,7 +288,12 @@ export async function resolveWikiImage(
         timeoutMs: deps.timeoutMs,
       });
       if (d.url === null) return { url: null, reason: d.reason };
-      return d.srcset ? { url: d.url, srcset: d.srcset } : { url: d.url };
+      return {
+        url: d.url,
+        ...(d.srcset ? { srcset: d.srcset } : {}),
+        ...(d.author ? { author: d.author } : {}),
+        ...(d.licence ? { licence: d.licence } : {}),
+      };
     }
 
     const fetchImpl = deps.fetchImpl ?? fetch;

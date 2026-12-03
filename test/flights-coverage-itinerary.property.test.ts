@@ -112,7 +112,7 @@ describe("flights-coverage-itinerary", () => {
   it("Property 4: flightParams never carries a stops filter or undocumented key", () => {
     const allowed = new Set([
       "engine", "departure_id", "arrival_id", "outbound_date", "return_date",
-      "type", "travel_class", "adults", "currency", "gl", "hl",
+      "type", "travel_class", "adults", "currency", "gl", "hl", "sort_by",
     ]);
     const code = fc.stringMatching(/^[A-Z]{3}$/);
     const date = fc

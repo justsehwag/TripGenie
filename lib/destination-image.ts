@@ -3,6 +3,7 @@ import { isValidPhotoRef } from "./itinerary/maps-link";
 import {
   acceptImageUrl,
   parseRetryAfter,
+  plainExtmetadata,
   setWikiBackoffUntil,
   wikiBackoffUntil,
   wikimediaUserAgent,
@@ -35,7 +36,15 @@ import {
 export type DestinationImageReason = WikiReason | "no-representative-image";
 
 export type DestinationImageResult =
-  | { url: string; srcset?: string; source: "places" | "tourism-page" | "destination-page" }
+  | {
+      url: string;
+      srcset?: string;
+      source: "places" | "tourism-page" | "destination-page";
+      /** Wikimedia Artist, plain text. Only from the imageinfo path. */
+      author?: string;
+      /** Wikimedia LicenseShortName, plain text. Only from the imageinfo path. */
+      licence?: string;
+    }
   | { url: null; reason: DestinationImageReason };
 
 export interface CacheEntry {
@@ -319,7 +328,9 @@ export async function resolveDestinationImage(
     };
 
     // ---- Source 3: destination page images ---------------------------------------
-    const destinationPage = async (): Promise<{ url: string; srcset?: string } | null> => {
+    const destinationPage = async (): Promise<
+      { url: string; srcset?: string; author?: string; licence?: string } | null
+    > => {
       const titles = encodeURIComponent(destination);
       const list = (await wikiGet(
         `${api}?action=query&prop=images&titles=${titles}&imlimit=${IMAGE_LIST_LIMIT}${common}`,
@@ -340,29 +351,54 @@ export async function resolveDestinationImage(
       if (files.length === 0) return null;
       const batch = files.slice(0, IMAGEINFO_BATCH);
       const info = (await wikiGet(
-        `${api}?action=query&prop=imageinfo&iiprop=url%7Csize%7Cmime&iiurlwidth=${SIZE_WIDTHS[size].x1}` +
+        `${api}?action=query&prop=imageinfo&iiprop=url%7Csize%7Cmime%7Cextmetadata` +
+          `&iiextmetadatafilter=Artist%7CLicenseShortName&iiurlwidth=${SIZE_WIDTHS[size].x1}` +
           `&titles=${encodeURIComponent(batch.join("|"))}${common}`,
       )) as { query?: { pages?: unknown } } | null;
       const infoPages = Array.isArray(info?.query?.pages) ? (info!.query!.pages as unknown[]) : [];
-      const byTitle = new Map<string, { url: string; width: number }>();
+      const byTitle = new Map<string, { url: string; width: number; author?: string; licence?: string }>();
       for (const p of infoPages) {
         const page = p as { title?: unknown; imageinfo?: unknown } | null;
         const ii = Array.isArray(page?.imageinfo) ? (page!.imageinfo as unknown[])[0] : undefined;
-        const meta = ii as { url?: unknown; width?: unknown; height?: unknown; mime?: unknown } | undefined;
+        const meta = ii as
+          | {
+              url?: unknown;
+              width?: unknown;
+              height?: unknown;
+              mime?: unknown;
+              extmetadata?: {
+                Artist?: { value?: unknown } | null;
+                LicenseShortName?: { value?: unknown } | null;
+              } | null;
+            }
+          | undefined;
         if (!page || typeof page.title !== "string" || !meta) continue;
         if (typeof meta.url !== "string" || typeof meta.width !== "number" || typeof meta.height !== "number") continue;
         if (typeof meta.mime !== "string" || !RASTER_MIME.test(meta.mime)) continue;
         if (meta.width < MIN_USABLE_WIDTH) continue;
         if (meta.width < meta.height) continue; // portrait
-        byTitle.set(page.title, { url: meta.url, width: meta.width });
+        const author = plainExtmetadata(meta.extmetadata?.Artist?.value);
+        const licence = plainExtmetadata(meta.extmetadata?.LicenseShortName?.value);
+        byTitle.set(page.title, {
+          url: meta.url,
+          width: meta.width,
+          ...(author ? { author } : {}),
+          ...(licence ? { licence } : {}),
+        });
       }
-      const usable: { url: string; srcset?: string }[] = [];
+      const usable: { url: string; srcset?: string; author?: string; licence?: string }[] = [];
       for (const t of batch) {
         const m = byTitle.get(t);
         if (!m) continue;
         if (classifyImage({ fileName: fileNameOf(t), url: m.url }) === "reject") continue;
         const thumbs = thumbsFromOriginal(m.url, m.width, size);
-        if (thumbs !== null) usable.push(thumbs);
+        if (thumbs !== null) {
+          usable.push({
+            ...thumbs,
+            ...(m.author ? { author: m.author } : {}),
+            ...(m.licence ? { licence: m.licence } : {}),
+          });
+        }
       }
       return pick(usable, slotN) ?? null;
     };

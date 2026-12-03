@@ -67,7 +67,7 @@ describe("buildPlannerInput and prompt", () => {
   it("sends only the named candidate fields and an hours summary", () => {
     const input = buildPlannerInput([spec(1), spec(2, null)], [cand(1), cand(2, { hours: null })], "Goa");
     expect(Object.keys(input.candidates[0]).sort()).toEqual(
-      ["hours", "lat", "lng", "name", "placeId", "primaryType", "rating"].sort(),
+      ["hours", "lat", "lng", "name", "placeId", "popularityBucket", "primaryType", "rating", "reviewCount"].sort(),
     );
     expect(input.candidates[0].hours).toEqual(["Monday: 9:00 AM - 5:00 PM"]);
     expect(input.candidates[1].hours).toEqual(["hours not listed"]);

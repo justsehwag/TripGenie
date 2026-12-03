@@ -28,6 +28,20 @@ import { enrichmentCache, type CachedEntry } from "@/lib/providers/enrichment-ca
 /** Retrieval mode - identical vocabulary to live-data.ts LiveMode. */
 export type EnrichmentMode = "live" | "cached" | "fallback";
 
+/**
+ * Reads `photo.authorAttributions[0].displayName` from a raw Places photo
+ * object. Returns the non-empty string, else undefined. Pure; never throws.
+ */
+export function parsePhotoAttribution(photo: unknown): string | undefined {
+  if (!photo || typeof photo !== "object") return undefined;
+  const list = (photo as { authorAttributions?: unknown }).authorAttributions;
+  if (!Array.isArray(list)) return undefined;
+  const first: unknown = list[0];
+  if (!first || typeof first !== "object") return undefined;
+  const name = (first as { displayName?: unknown }).displayName;
+  return typeof name === "string" && name.length > 0 ? name : undefined;
+}
+
 /** A Google photo reference, resolved to a displayable URL only via the proxy. */
 export interface PhotoRef {
   /** Opaque Google photo resource name, e.g. "places/XXX/photos/YYY". */
@@ -257,10 +271,9 @@ export async function fetchPlaceDetails(
     const photos: PhotoRef[] = (data.photos ?? [])
       .map((photo): PhotoRef | null => {
         if (typeof photo.name !== "string" || photo.name.length === 0) return null;
-        const attribution = photo.authorAttributions?.[0]?.displayName;
         return {
           name: photo.name,
-          attribution: typeof attribution === "string" && attribution.length > 0 ? attribution : undefined,
+          attribution: parsePhotoAttribution(photo),
         };
       })
       .filter((photo): photo is PhotoRef => photo !== null);
@@ -982,6 +995,8 @@ export interface PlaceCandidate {
   googleMapsUri: string | null;
   /** Photo resource names, Places order, at most 3. */
   photos: string[];
+  /** Author credit of photos[0] (authorAttributions[0].displayName), when Places gave one. */
+  photoAttribution?: string;
 }
 
 /** Exactly the 13 fields of Requirement 1.6, comma separated, no wildcard. */
@@ -1076,9 +1091,13 @@ export function parseCandidates(body: unknown): PlaceCandidate[] | null {
     const lng = finiteNumber(loc?.longitude);
     if (placeId.length === 0 || name.length === 0 || lat === null || lng === null) continue;
     const photos: string[] = [];
+    let photoAttribution: string | undefined;
     for (const ph of Array.isArray(p.photos) ? p.photos : []) {
       const ref = ph && typeof ph === "object" ? (ph as { name?: unknown }).name : undefined;
-      if (isValidPhotoRef(ref)) photos.push(ref);
+      if (isValidPhotoRef(ref)) {
+        if (photos.length === 0) photoAttribution = parsePhotoAttribution(ph);
+        photos.push(ref);
+      }
       if (photos.length >= MAX_CANDIDATE_PHOTOS) break;
     }
     out.push({
@@ -1095,6 +1114,7 @@ export function parseCandidates(body: unknown): PlaceCandidate[] | null {
       businessStatus: typeof p.businessStatus === "string" ? p.businessStatus : null,
       googleMapsUri: typeof p.googleMapsUri === "string" ? p.googleMapsUri : null,
       photos,
+      ...(photoAttribution !== undefined ? { photoAttribution } : {}),
     });
   }
   return out;

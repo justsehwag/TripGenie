@@ -27,6 +27,7 @@ vi.mock("@/lib/grounding/service", () => ({
 import { POST } from "@/app/api/ai/route";
 import { clearGroundingMemo } from "@/lib/itinerary/grounding-memo";
 import { clearPolishMemo } from "@/lib/itinerary/polish";
+import { PINNED_STOP_SENTENCE } from "@/lib/itinerary/plan-trip";
 import { GROUNDING_OPEN } from "@/lib/grounding/sanitize";
 
 const KEY_ENV = "GOOGLE_PLACES_API_KEY";
@@ -393,7 +394,12 @@ describe("itinerary route (places-first)", () => {
     const acts = stopsOf(days);
     expectCandidateStops(acts);
     expect(days.every((d) => ["Coastal wander", "Old town trail", "Hills and spice", "Last stretch"].includes(d.title))).toBe(true);
-    expect(acts.every((a) => a.description === "A good place to spend a relaxed while.")).toBe(true);
+    // Must-see pinned stops (popular-places-cheap-flights) are not written by the model, so they
+    // carry the fixed pinned-stop sentence; every other sentence is the model's.
+    expect(
+      acts.every((a) => a.description === "A good place to spend a relaxed while." || a.description === PINNED_STOP_SENTENCE),
+    ).toBe(true);
+    expect(acts.some((a) => a.description === "A good place to spend a relaxed while.")).toBe(true);
     // The prompt carries only candidate ids that the answer then uses.
     for (const a of acts) expect(prompt).toContain(a.placeId as string);
 

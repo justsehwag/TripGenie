@@ -27,6 +27,7 @@
  */
 
 import { serpApiKey } from "@/lib/config";
+import type { TaxStatus } from "@/lib/tax-labels";
 import {
   PAUSED_MESSAGE,
   cachedProviderCall,
@@ -74,6 +75,8 @@ export interface LiveHotel {
   /** Lowest nightly rate reported, including taxes and fees when available. */
   ratePerNight: number;
   ratePerNightBeforeTaxes: number | null;
+  /** "included" only when the provider reported an after-taxes-and-fees rate. */
+  taxStatus: TaxStatus;
   /** Lowest total for the whole stay, when reported. */
   totalRate: number | null;
   /** The hotel's own website, when reported. */
@@ -99,6 +102,8 @@ export interface HotelBookingOffer {
   link: string;
   ratePerNight: number | null;
   totalRate: number | null;
+  /** "included" only when the provider reported an after-taxes-and-fees rate. */
+  taxStatus: TaxStatus;
   freeCancellation: boolean;
 }
 
@@ -162,6 +167,12 @@ function rateIncl(v: unknown): number | null {
   return posNum(r.extracted_after_taxes_fees) ?? posNum(r.extracted_lowest) ?? posNum(r.extracted_display_price);
 }
 
+/** "included" only when the provider reported a positive after-taxes figure; else cautious. */
+export function rateTaxStatus(v: unknown): TaxStatus {
+  const r = obj(v);
+  return r && posNum(r.extracted_after_taxes_fees) !== null ? "included" : "excluded-possible";
+}
+
 function rateExcl(v: unknown): number | null {
   const r = obj(v);
   return r ? posNum(r.extracted_before_taxes_fees) : null;
@@ -191,6 +202,7 @@ export function normalizeHotel(raw: unknown): LiveHotel | null {
     reviews: posNum(p.reviews),
     ratePerNight,
     ratePerNightBeforeTaxes: rateExcl(p.rate_per_night),
+    taxStatus: rateTaxStatus(p.rate_per_night),
     totalRate: rateIncl(p.total_rate),
     website: safeHttpsUrl(p.link),
     amenities: allAmenities.slice(0, MAX_AMENITIES_SHOWN),
@@ -215,6 +227,7 @@ export function normalizeOffer(raw: unknown): HotelBookingOffer | null {
     link,
     ratePerNight: rateIncl(o.rate_per_night),
     totalRate: rateIncl(o.total_rate),
+    taxStatus: rateTaxStatus(o.rate_per_night),
     freeCancellation: o.free_cancellation === true,
   };
 }

@@ -270,7 +270,28 @@ export function flightParams(r: ResolvedFlightQuery): Record<string, string> {
   p.currency = FLIGHT_CURRENCY;
   p.gl = "in";
   p.hl = "en";
+  // SerpApi sort_by: 1 = top flights, 2 = price (cheapest first).
+  p.sort_by = "2";
   return p;
+}
+
+/**
+ * Stable ascending sort by per-person fare. Offers without a usable fare go
+ * after all priced ones; nothing is dropped; ties keep provider order.
+ */
+export function sortFlightsByFare(flights: readonly LiveFlight[]): LiveFlight[] {
+  const priced = (f: LiveFlight): number | null =>
+    typeof f.farePerPerson === "number" && Number.isFinite(f.farePerPerson) ? f.farePerPerson : null;
+  return flights
+    .map((f, i) => ({ f, i, fare: priced(f) }))
+    .sort((a, b) => {
+      if (a.fare === null && b.fare === null) return a.i - b.i;
+      if (a.fare === null) return 1;
+      if (b.fare === null) return -1;
+      if (a.fare !== b.fare) return a.fare - b.fare;
+      return a.i - b.i;
+    })
+    .map((x) => x.f);
 }
 
 /**
@@ -448,7 +469,7 @@ export function collectItineraries(data: Json, adults: number): LiveFlight[] {
     seen.add(flight.token);
     out.push(flight);
   }
-  return out;
+  return sortFlightsByFare(out);
 }
 
 /**

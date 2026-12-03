@@ -223,8 +223,8 @@ describe("runPlacesFirstBatch", () => {
     expect(r.withheldDays.length).toBeGreaterThanOrEqual(1);
     expect([...r.verifiedDays, ...r.withheldDays].sort()).toEqual([1, 2, 3, 4]);
     expect(r.days.flatMap((d) => d.activities.map((a) => a.placeId as string)).sort()).toEqual(["att0", "att1", "att2"]);
-    // No widening after a rate limit: at most the 4 text searches and 1 nearby.
-    expect(places.calls.filter((c) => c.kind !== "centre").length).toBeLessThanOrEqual(5);
+    // No widening after a rate limit: at most the landmark search, the 4 text searches and 1 nearby.
+    expect(places.calls.filter((c) => c.kind !== "centre").length).toBeLessThanOrEqual(6);
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatch(/outcome=partial$/);
   });

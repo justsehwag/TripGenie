@@ -16,6 +16,8 @@ export interface CostLine {
   source: string;
   included: boolean;
   note?: string;
+  /** Display-only tax label; never used in amounts or totals. */
+  taxLabel?: string;
 }
 
 export interface CostBreakdownInput {
@@ -29,8 +31,9 @@ export interface CostBreakdownInput {
     amountInr: number | null;
     basis: "per-person" | "party-total";
     source: string;
+    taxLabel?: string;
   } | null;
-  stay: { rateInr: number | null; source: string } | null;
+  stay: { rateInr: number | null; source: string; taxLabel?: string } | null;
   activities: {
     amountInr: number;
     webPricedCount: number;
@@ -101,6 +104,7 @@ export function buildCostBreakdown(input: CostBreakdownInput): CostBreakdown {
           source: src(f.source, "Live flight search"),
           included: true,
           note: "live",
+          taxLabel: f.taxLabel,
         });
       } else {
         lines.push({
@@ -111,6 +115,7 @@ export function buildCostBreakdown(input: CostBreakdownInput): CostBreakdown {
           source: src(f.source, "Live flight search"),
           included: true,
           note: "live",
+          taxLabel: f.taxLabel,
         });
       }
     } else {
@@ -137,6 +142,7 @@ export function buildCostBreakdown(input: CostBreakdownInput): CostBreakdown {
       source: src(input.stay.source, "Live hotel search"),
       included: true,
       note: "live",
+      taxLabel: input.stay.taxLabel,
     });
   } else {
     lines.push({
