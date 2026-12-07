@@ -36,6 +36,7 @@ import { awsConfig } from "./config";
 import type { GroundingBundle } from "./grounding/types";
 import { buildBatchPrompt } from "./itinerary/prompt";
 import { maxDayTrips } from "./itinerary/pace";
+import { parseParty } from "./party-parse";
 import { BATCH_DAYS, GEN_RACE_GRACE_MS } from "./itinerary/constants";
 
 /* ===========================================================================
@@ -660,17 +661,7 @@ function titleCasePlace(v: string): string {
 }
 
 function parseTravellersText(text: string): { adults: number; children: number } | null {
-  const lower = text.toLowerCase();
-  const adultsM = lower.match(new RegExp("(\\d{1,2})\\s*adult"));
-  const childM = lower.match(new RegExp("(\\d{1,2})\\s*(?:child|children|kid|infant)"));
-  let adults = adultsM ? Number(adultsM[1]) : NaN;
-  const children = childM ? Number(childM[1]) : 0;
-  if (!Number.isFinite(adults)) {
-    const bare = lower.match(new RegExp("^\\s*(\\d{1,2})\\s*(?:people|persons|pax|travellers?|travelers?|adults?)?\\s*(?:only)?\\s*$"));
-    if (bare) adults = Number(bare[1]);
-  }
-  if (!Number.isFinite(adults) || adults < 1) return null;
-  return { adults: Math.trunc(adults), children: Number.isFinite(children) && children >= 0 ? Math.trunc(children) : 0 };
+  return parseParty(text);
 }
 
 export function fallbackExtractForField(

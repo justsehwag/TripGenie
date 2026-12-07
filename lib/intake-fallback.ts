@@ -6,6 +6,7 @@ import type { ExtractionModel, RequiredField } from "./preference-controller";
 import { parseRoute, emptyRouteState } from "./route-intake";
 import { durationFromText } from "./date-intake";
 import { parseBudgetAmount } from "./budget-amount";
+import { parseParty } from "./party-parse";
 import { validateDiet } from "./extraction-grounding";
 import { extractKnownFields, isSentenceLike, stripTrailingPhrases } from "./message-fields";
 
@@ -23,23 +24,8 @@ function titleCasePlace(v: string): string {
 }
 
 function parseTravellers(text: string): { adults: number; children: number } | null {
-  const lower = text.toLowerCase();
-  const adultsM = lower.match(new RegExp("(\\d{1,2})\\s*adult"));
-  const childM = lower.match(new RegExp("(\\d{1,2})\\s*(?:child|children|kid|infant)"));
-  let adults = adultsM ? Number(adultsM[1]) : NaN;
-  const children = childM ? Number(childM[1]) : 0;
-  if (/solo|just me|myself|1 person|one person/.test(lower)) adults = 1;
-  else if (/couple|two of us|my partner|honeymoon/.test(lower)) adults = 2;
-  else if (/family of \d/.test(lower)) { const m = lower.match(new RegExp("family of (\\d)")); adults = m ? Number(m[1]) : 4; }
-  else if (/family/.test(lower)) adults = 4;
-  if (!Number.isFinite(adults)) {
-    const bare = lower.match(new RegExp("^\\s*(\\d{1,2})\\s*(?:people|persons|pax|travellers?|travelers?|adults?)?\\s*(?:only)?\\s*$"));
-    if (bare) adults = Number(bare[1]);
-  }
-  if (!Number.isFinite(adults) || adults < 1) return null;
-  return { adults: Math.trunc(adults), children: Number.isFinite(children) && children >= 0 ? Math.trunc(children) : 0 };
+  return parseParty(text);
 }
-
 
 const QUESTIONS: Record<RequiredField, string> = {
   origin: "Which city are you travelling from?",

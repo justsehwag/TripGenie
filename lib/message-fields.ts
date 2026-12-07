@@ -3,6 +3,7 @@
 import type { TripContext } from "./types";
 import { durationFromText } from "./date-intake";
 import { parseBudgetAmount } from "./budget-amount";
+import { parseParty } from "./party-parse";
 
 export interface KnownFields {
   fields: Partial<TripContext>;
@@ -120,6 +121,9 @@ function partyFrom(lower: string): {
     const adults = adultsM ? Number(adultsM[1]) : 0;
     if (adults >= 1) return { fixed: { adults, children: childM ? Number(childM[1]) : 0 } };
   }
+  // Explicit counts, role words and self ("3 kids and 1 father"); friends/group stay suggested below.
+  const parsed = parseParty(lower);
+  if (parsed) return { fixed: parsed };
   if (/\bsolo\b|\bjust me\b|\bmyself\b|\balone\b|\bby myself\b/.test(lower)) return { fixed: { adults: 1, children: 0 } };
   const count = lower.match(/\b(\d{1,2})\s*(?:people|persons|pax|travell?ers|friends)\b/);
   if (count && Number(count[1]) >= 1) return { fixed: { adults: Number(count[1]), children: 0 } };
