@@ -14,6 +14,7 @@ import { dayLimits, maxTokensFor } from "@/lib/itinerary/pace";
 import type { StopKind } from "@/lib/itinerary/place-key";
 import { cleanUsedName, sanitizeDisplayText } from "@/lib/itinerary/text";
 import { SYSTEM_PROMPT_PREFIX } from "@/lib/system-prompt";
+import { plannerBudgetPromptLine } from "@/lib/budget-fit";
 import type { TripContext } from "@/lib/types";
 
 export interface BatchPromptInput {
@@ -127,6 +128,7 @@ function buildBatchPromptUnsafe(input: BatchPromptInput): ModelPrompt {
 
   const full = dayLimits(pace, 1, 1);
   const lines: string[] = [];
+  const budgetLine = plannerBudgetPromptLine(context.budget, context.travellers, totalDays);
 
   const arrival =
     fromDay === 1 && totalDays >= 2
@@ -159,6 +161,7 @@ function buildBatchPromptUnsafe(input: BatchPromptInput): ModelPrompt {
     "- No place may appear twice in the whole trip. Never use a place listed under PLACES ALREADY USED below.",
     `- ${dayTripLine}`,
     "- Respect the traveller's duration, party, budget level, diet, pace and interests.",
+    ...(budgetLine ? [`- ${budgetLine}`] : []),
     "- Every cost is an INR ESTIMATE per person. Never mark any flight, stay, or car as confirmed or available.",
     LAST_RULE,
     "",

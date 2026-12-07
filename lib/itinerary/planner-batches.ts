@@ -123,7 +123,9 @@ export function tripKeyOf(ctx: TripContext): string {
     const interests = Array.isArray(c.interests)
       ? c.interests.filter((i): i is string => typeof i === "string").map((i) => i.trim().toLowerCase()).sort()
       : [];
+    const budgetAmount = num(c.budget?.amountInr);
     return JSON.stringify([
+      ...(budgetAmount > 0 ? [`budget:${budgetAmount}:${c.budget?.basis === "perPerson" ? "pp" : "total"}`] : []),
       str(c.origin),
       str(c.destination),
       num(c.durationDays),

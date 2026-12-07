@@ -30,6 +30,8 @@ import { SYSTEM_PROMPT_PREFIX } from "./planning-turn";
 import { parseRoute, emptyRouteState } from "./route-intake";
 import { durationFromText } from "./date-intake";
 import { validateDiet } from "./extraction-grounding";
+import { extractKnownFields, isSentenceLike, stripTrailingPhrases } from "./message-fields";
+import { parseBudgetAmount } from "./budget-amount";
 import { awsConfig } from "./config";
 import type { GroundingBundle } from "./grounding/types";
 import { buildBatchPrompt } from "./itinerary/prompt";
@@ -126,6 +128,17 @@ function cleanEnum(v: unknown, allowed: Set<string>): string | undefined {
   return allowed.has(t) ? t : undefined;
 }
 
+function cleanBudget(v: unknown): TripContext["budget"] | undefined {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return undefined;
+  const o = v as Record<string, unknown>;
+  const amt = o.amountInr;
+  if (typeof amt !== "number" || !Number.isFinite(amt) || amt <= 0) return undefined;
+  const basis = o.basis === "perPerson" ? "perPerson" : "total";
+  const raw = typeof o.raw === "string" ? o.raw.trim().slice(0, 60) : "";
+  const period = o.period === "day" ? "day" : "trip";
+  return { amountInr: Math.round(amt), basis, scope: "onGround" as const, period: period as "trip" | "day", raw };
+}
+
 function cleanInterests(v: unknown): string[] | undefined {
   if (!Array.isArray(v)) return undefined;
   const cleaned = v
@@ -167,6 +180,9 @@ export function parseExtraction(text: string): Partial<TripContext> {
   const budgetLevel = cleanEnum(obj.budgetLevel, BUDGET_LEVELS);
   if (budgetLevel !== undefined) out.budgetLevel = budgetLevel;
 
+  const budget = cleanBudget(obj.budget);
+  if (budget !== undefined) out.budget = budget;
+
   const diet = cleanString(obj.diet);
   if (diet !== undefined) out.diet = diet;
 
@@ -187,6 +203,7 @@ const EXTRACTION_JSON_SHAPE = `Respond with ONLY a single JSON object (no prose,
   "durationDays": integer 1-30,
   "travellers": { "adults": integer >= 1, "children": integer >= 0 },
   "budgetLevel": "budget" | "mid" | "luxury",
+  "budget": { "amountInr": number (total INR), "basis": "total" | "perPerson", "scope": "onGround", "period": "trip" | "day" ("day" only when the amount is per day), "raw": string (the amount as the traveler wrote it) } (only when a money amount is stated),
   "diet": string,
   "pace": "relaxed" | "balanced" | "packed",
   "interests": [string, ...]
@@ -261,7 +278,7 @@ function detectWhosJoining(text: string): { adults: number; children: number } |
   if (/\bsolo\b/.test(text)) return { adults: 1, children: 0 };
   if (/\bcouple\b|\bhoneymoon\b/.test(text)) return { adults: 2, children: 0 };
   if (/\bfamily\b/.test(text)) return { adults: 2, children: 2 };
-  if (/\bfriends\b/.test(text)) return { adults: 3, children: 0 };
+  // A bare "friends" has no count: extractKnownFields offers a suggestion instead.
   return null;
 }
 function detectInterests(text: string): string[] | null {
@@ -320,7 +337,7 @@ const FALLBACK_QUESTIONS: Record<RequiredField, string> = {
   destination: "Where would you like to travel to?",
   durationDays: "How many days will your trip be?",
   travellers: "Who's joining you - how many adults and children?",
-  budgetLevel: "What's your budget level - budget, mid, or luxury?",
+  budgetLevel: "What's your budget? Pick a style, or type an amount in ₹ for food, activities and local travel (flights and hotels are priced separately).",
   diet: "Any food or dietary preferences we should plan around?",
   pace: "What pace would you like - relaxed, balanced, or packed?",
   interests: "What are you most interested in - culture, food, adventure, nature?",
@@ -662,14 +679,25 @@ export function fallbackExtractForField(
   field: RequiredField | undefined,
 ): Partial<TripContext> {
   const base = fallbackExtract(delta, context);
+  // A sentence is never a place: drop route parts that are really the sentence.
+  if (base.origin !== undefined && isSentenceLike(base.origin)) delete base.origin;
+  if (base.destination !== undefined && isSentenceLike(base.destination)) delete base.destination;
+  // Fields the message states, whichever question is open (explicit route wins).
+  const known = extractKnownFields(typeof delta === "string" ? delta : "").fields as Record<string, unknown>;
+  for (const k of Object.keys(known)) {
+    const b = base as Record<string, unknown>;
+    if (b[k] === undefined && known[k] !== undefined) b[k] = known[k];
+  }
   if (field === undefined) return base;
   if ((base as Record<string, unknown>)[field] !== undefined) return base;
   const text = typeof delta === "string" ? delta.trim() : "";
   if (text.length === 0) return base;
   const lower = text.toLowerCase();
   const STOP = new Set(["hi","hey","hello","yo","hiya","namaste","ok","okay","yes","no","yeah","yep","nope","sure","thanks","please","help","start","hmm","idk","none","na","test","what","who"]);
-  const placeText = text.replace(new RegExp("^\\s*(from|to)\\s+","i"), "").trim();
-  const looksLikePlace = !STOP.has(lower) && !STOP.has(placeText.toLowerCase()) && placeText.length >= 3 && new RegExp("^[a-z .'-]{3,45}$","i").test(placeText) && new RegExp("[aeiou]","i").test(placeText);
+  // "from X" states the origin, so it never answers the destination question.
+  if (field === "destination" && base.origin !== undefined && new RegExp("^\\s*from\\b","i").test(text)) return base;
+  const placeText = stripTrailingPhrases(text.replace(new RegExp("^\\s*(from|to)\\s+","i"), "").trim());
+  const looksLikePlace = !STOP.has(lower) && !STOP.has(placeText.toLowerCase()) && !isSentenceLike(placeText) && placeText.length >= 3 && new RegExp("^[a-z .'-]{3,45}$","i").test(placeText) && new RegExp("[aeiou]","i").test(placeText);
   switch (field) {
     case "origin":
       if (looksLikePlace) base.origin = titleCasePlace(placeText);
@@ -691,6 +719,8 @@ export function fallbackExtractForField(
       break;
     }
     case "budgetLevel": {
+      const amt = parseBudgetAmount(text, { askedBudget: true });
+      if (amt) { base.budget = amt; break; }
       if (/budget|cheap|economical/.test(lower)) base.budgetLevel = "budget";
       else if (/lux/.test(lower)) base.budgetLevel = "luxury";
       else if (/mid|moderate|standard/.test(lower)) base.budgetLevel = "mid";

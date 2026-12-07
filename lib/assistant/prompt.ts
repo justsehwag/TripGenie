@@ -6,6 +6,7 @@
  * value taken from the request is flattened to one line with `cleanField`,
  * so a stored value cannot add lines or fake a section.
  */
+import { plannerBudgetPromptLine } from "@/lib/budget-fit";
 import { GROUNDING_CLOSE, GROUNDING_OPEN } from "@/lib/grounding/sanitize";
 import { BANNED_PHRASES } from "./honesty";
 import { NO_PROFILE_TEXT, buildProfileText, buildSnapshot, cleanField } from "./snapshot";
@@ -89,6 +90,8 @@ function contextText(c: AssistantContext | null | undefined): string {
       }
     }
     add("Budget level", c.budgetLevel);
+    const budgetText = plannerBudgetPromptLine(c.budget, c.travellers, c.durationDays ?? 0);
+    if (budgetText) lines.push(budgetText);
     add("Diet", c.diet);
     add("Pace", c.pace);
     if (Array.isArray(c.interests)) {

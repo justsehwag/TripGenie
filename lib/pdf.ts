@@ -350,7 +350,7 @@ function dayPages(
   }
   return pages;
 }
-function summaryContent(title: string, route: string, pricing: TripPricing, money: MoneyFn = inrMoney, display?: PdfDisplay): string {
+function summaryContent(title: string, route: string, pricing: TripPricing, money: MoneyFn = inrMoney, display?: PdfDisplay, budget?: { status: "over" | "within" | "under"; text: string }): string {
   const c = new Canvas();
   const headY = PAGE_H - 44 - 60;
   c.fill(EMERALD).box(0, headY, PAGE_W, 60);
@@ -411,6 +411,11 @@ function summaryContent(title: string, route: string, pricing: TripPricing, mone
     c.text(M + 14, 380, 9, "F1", SLATE,
       "Rate: 1 INR = " + Number(display.rate.toPrecision(6)) + " " + code + "  -  " + (display.provider || "unknown provider") + "  -  " + (display.date || "date unavailable"));
     if (/ExchangeRate-API/i.test(display.provider || "")) c.text(M + 14, 369, 9, "F1", SLATE, "Rates By Exchange Rate API");
+  }
+
+  if (budget && budget.text) {
+    // Below the total row and exchange-rate note, above the Stay section (190-345).
+    c.text(M + 14, 350, 10, "F2", INK, budget.text);
   }
 
   chrome(c);
@@ -495,6 +500,8 @@ export interface PdfTravelExtras {
   flight: PdfFlightSlot;
   stayInTotalInr: number;
   flightInTotalInr: number;
+  /** On-ground budget line for the cost summary (ASCII text, " - " separators). Absent when the trip has no on-ground amount. */
+  budget?: { status: "over" | "within" | "under"; text: string };
 }
 
 // ---------------------------------------------------------------------------
@@ -696,7 +703,7 @@ export function buildItineraryPdf(title: string, route: string, days: TripDay[],
   // Registry ids are 0-based image indexes; they are offset past all page/content ids (incl. Credits pages) below.
   const reg = new ImageRegistry(0);
   const summaryUsed = new Set<string>();
-  const summary = summaryContent(title, route, pricing, money, active);
+  const summary = summaryContent(title, route, pricing, money, active, extras?.budget);
   let summaryStream = summary;
   const coverUsed = new Set<string>();
   {

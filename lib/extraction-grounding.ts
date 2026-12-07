@@ -5,6 +5,7 @@ import type { TripContext } from "./types";
 import type { RequiredField } from "./preference-controller";
 import { parseRoute, emptyRouteState } from "./route-intake";
 import { durationFromText } from "./date-intake";
+import { parseBudgetAmount } from "./budget-amount";
 
 export interface GroundingInput {
   /** The traveller's turn, verbatim. */
@@ -38,7 +39,7 @@ const DIET_KEYWORD =
 const BUDGET_KEYWORD = /\b(budget|cheap|economical|economy|mid|moderate|standard|medium|lux\w*|premium)\b/i;
 const PACE_KEYWORD = /\b(relax\w*|slow|chill\w*|easy|leisurely|pack\w*|fast|busy|intense|balanc\w*|moderate)\b/i;
 const TRAVELLER_KEYWORD =
-  /(\d{1,2}\s*(?:adults?|child|children|kids?|infants?|people|persons|pax|travell?ers?)|\bsolo\b|\bjust me\b|\bmyself\b|\bcouple\b|\btwo of us\b|\bmy partner\b|\bhoneymoon\b|\bfamily\b)/i;
+  /(\d{1,2}\s*(?:adults?|child|children|kids?|infants?|people|persons|pax|travell?ers?)|\bsolo\b|\bjust me\b|\bmyself\b|\bcouple\b|\btwo of us\b|\bmy partner\b|\bhoneymoon\b|\bfamily\b|\bfriends\b|\bgroup\b|\bpartner\b|\bwife\b|\bhusband\b)/i;
 
 function normalise(s: string): string {
   return ` ${s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim()} `;
@@ -180,6 +181,15 @@ export function groundExtraction(i: GroundingInput): GroundingResult {
   keep("budgetLevel", budgetSupported(extracted.budgetLevel, text), () => {
     fields.budgetLevel = extracted.budgetLevel;
   });
+  // A money budget is kept only when the parser reads the same amount from the text.
+  if (extracted.budget !== undefined) {
+    const parsed = parseBudgetAmount(text, { askedBudget: asked === "budgetLevel" });
+    if (parsed && parsed.amountInr === extracted.budget.amountInr) {
+      fields.budget = { amountInr: parsed.amountInr, basis: parsed.basis, scope: parsed.scope, period: parsed.period, raw: parsed.raw };
+    } else {
+      dropped.push("budgetLevel");
+    }
+  }
   keep("pace", paceSupported(extracted.pace, text), () => {
     fields.pace = extracted.pace;
   });

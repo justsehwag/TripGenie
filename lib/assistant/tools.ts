@@ -10,6 +10,7 @@
  *
  * Requirements: 4.1, 4.5, 4.6, 5.5, 5.6, 6.1, 6.5, 7.1, 7.4, 7.5, 7.10, 2.6, 3.3
  */
+import { sanitizeBudget } from "@/lib/budget-fit";
 import { GROUNDING_CLOSE, GROUNDING_OPEN, sanitizeText } from "@/lib/grounding/sanitize";
 import { enrichStops } from "@/lib/itinerary/enrichment";
 import type { Itinerary } from "@/lib/types";
@@ -445,6 +446,8 @@ async function runProfile(_args: unknown, ctx: ToolContext): Promise<ToolResult>
   };
   put("destination", cleanField(c.destination, 100));
   put("budgetLevel", cleanField(c.budgetLevel, 40));
+  const budget = sanitizeBudget(c.budget);
+  if (budget) context.budget = { amountInr: budget.amountInr, basis: budget.basis, scope: budget.scope, period: budget.period };
   put("diet", cleanField(c.diet, 60));
   put("pace", cleanField(c.pace, 40));
   if (interests.length > 0) context.interests = interests;

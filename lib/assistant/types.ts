@@ -30,6 +30,7 @@ export type AssistantContext = Pick<
   | "durationDays"
   | "travellers"
   | "budgetLevel"
+  | "budget"
   | "diet"
   | "pace"
   | "interests"

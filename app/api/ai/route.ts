@@ -16,6 +16,7 @@ import {
   type BedrockModelDeps,
 } from "@/lib/bedrock-model";
 import { groundExtraction } from "@/lib/extraction-grounding";
+import { extractKnownFields } from "@/lib/message-fields";
 import { estimateMisc, validateMiscRequest } from "@/lib/itinerary/misc-estimate";
 import { runPlacesFirstBatch } from "@/lib/itinerary/places-first-batch";
 import {
@@ -168,11 +169,31 @@ async function handleExtract(
     source = "fallback";
     extracted = fallbackExtractForField(text, empty, asked);
   }
-  const grounded = groundExtraction({ text, asked, extracted });
-  return NextResponse.json(
-    { fields: grounded.fields, routeOnly: grounded.routeOnly, source },
-    { headers: NO_STORE },
-  );
+  // Fill any field the result lacks from what the message states (any open question).
+  const known = extractKnownFields(text);
+  const merged = { ...extracted } as Record<string, unknown>;
+  for (const [k, v] of Object.entries(known.fields)) {
+    if (merged[k] === undefined || merged[k] === null || merged[k] === "") merged[k] = v;
+  }
+  // "with friends" (no number) is a suggestion to confirm, not an answer.
+  if (known.suggested.travellers !== undefined && known.fields.travellers === undefined) {
+    delete merged.travellers;
+  }
+  const grounded = groundExtraction({ text, asked, extracted: merged as Partial<TripContext> });
+  const suggested: { durationDays?: number; travellers?: { adults: number; children: number } } = {};
+  if (known.suggested.durationDays !== undefined && grounded.fields.durationDays === undefined) {
+    suggested.durationDays = known.suggested.durationDays;
+  }
+  if (known.suggested.travellers !== undefined && grounded.fields.travellers === undefined) {
+    suggested.travellers = known.suggested.travellers;
+  }
+  const body: Record<string, unknown> = {
+    fields: grounded.fields,
+    routeOnly: grounded.routeOnly,
+    source,
+  };
+  if (Object.keys(suggested).length > 0) body.suggested = suggested;
+  return NextResponse.json(body, { headers: NO_STORE });
 }
 
 function turnFallback(body: TurnBody): Response {

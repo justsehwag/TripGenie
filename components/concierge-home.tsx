@@ -7,8 +7,9 @@ import { durationFromText } from "@/lib/date-intake";
 import { illustration } from "@/lib/illustrations";
 import type { RouteState, TripContext } from "@/lib/types";
 import { REQUIRED_FIELDS, type RequiredField } from "@/lib/preference-controller";
-import { step as intakeStep, initialIntakeState, summaryRows, SKIPPABLE, type ChatEvent, type ChatIntakeState } from "@/lib/chat-intake";
+import { step as intakeStep, initialIntakeState, summaryRows, SKIPPABLE, type ChatEvent, type ChatIntakeState, type SuggestedFields } from "@/lib/chat-intake";
 import { groundExtraction } from "@/lib/extraction-grounding";
+import { extractKnownFields } from "@/lib/message-fields";
 import ChatSummaryCard from "@/components/chat-summary-card";
 import { fallbackExtractForField } from "@/lib/intake-fallback";
 import { useTripContext } from "@/components/trip-context";
@@ -76,6 +77,44 @@ const EXAMPLE_PROMPTS: readonly string[] = [
   "From Bengaluru to Bali",
 ];
 
+/** Example answer shown in the input for the open question. */
+const PLACEHOLDER_BY_FIELD: Partial<Record<RequiredField, string>> = {
+  origin: "From Delhi",
+  destination: "To Bali",
+  durationDays: "7 days",
+  travellers: "2 adults",
+  budgetLevel: "Budget, Mid-range, Luxury or ₹ amount",
+  diet: "vegetarian",
+  pace: "relaxed",
+  interests: "culture, food",
+};
+
+/** Chip that opens the amount entry instead of answering. */
+const AMOUNT_CHIP = "Enter amount (₹)";
+const AMOUNT_PLACEHOLDER = "e.g. 40,000 for food & activities";
+
+/** Input placeholder that follows the open question (opening turn shows the route example). */
+function placeholderFor(intake: ChatIntakeState, amountMode = false): string {
+  const f = intake.asked;
+  if (!f) return "From Delhi to Switzerland";
+  if (f === "budgetLevel" && amountMode) return AMOUNT_PLACEHOLDER;
+  if (f === "origin" && !intake.context.origin && !intake.context.destination) return "From Delhi to Switzerland";
+  return PLACEHOLDER_BY_FIELD[f] ?? "From Delhi to Switzerland";
+}
+
+/** "Confirm N days" / "Confirm N adults" chip when a suggestion is pending for the open field (text lib/chat-intake accepts). */
+function confirmChipFor(intake: ChatIntakeState): string | null {
+  if (intake.asked === "durationDays") {
+    const d = intake.suggested?.durationDays;
+    return typeof d === "number" && d > 0 ? `Confirm ${d} ${d === 1 ? "day" : "days"}` : null;
+  }
+  if (intake.asked === "travellers") {
+    const a = intake.suggested?.travellers?.adults;
+    return typeof a === "number" && a > 0 ? `Confirm ${a} ${a === 1 ? "adult" : "adults"}` : null;
+  }
+  return null;
+}
+
 /** Tappable suggestion answers keyed by the trip field currently being asked.
  *  Each is a valid answer the field-aware parser accepts, so a tap advances
  *  the profile. Falls back to the route examples for the opening/route turn. */
@@ -84,7 +123,7 @@ const SUGGESTIONS_BY_FIELD: Record<RequiredField, readonly string[]> = {
   destination: ["To Switzerland", "To Singapore", "To Bali"],
   durationDays: ["4 days", "7 days", "10 days"],
   travellers: ["Solo", "A couple", "2 adults", "Family of 4"],
-  budgetLevel: ["Budget", "Mid-range", "Luxury"],
+  budgetLevel: ["Budget", "Mid-range", "Luxury", AMOUNT_CHIP],
   diet: ["No preference", "Vegetarian", "Vegan", "Halal"],
   pace: ["Relaxed", "Balanced", "Packed"],
   interests: ["Culture", "Food", "Adventure", "Nature", "Beaches"],
@@ -390,10 +429,14 @@ export default function ConciergeHome({
   const [routeState, setRouteState] = useState<RouteState>(emptyRouteState());
   const [captured, setCaptured] = useState<CapturedCategories>({});
   const [draft, setDraft] = useState("");
+  /** True after the Enter amount chip is tapped; swaps the placeholder only. */
+  const [amountMode, setAmountMode] = useState(false);
   /** Chat intake state (lib/chat-intake): fixed question order, no defaults, explicit skip. */
   const [intake, setIntake] = useState<ChatIntakeState>(() => initialIntakeState());
   /** In-flight guard so a turn's request is never fired twice (no new markup). */
   const [pending, setPending] = useState(false);
+  /** Suggested values from the current turn's extraction, attached to its text event. */
+  const suggestedRef = useRef<SuggestedFields | undefined>(undefined);
   const inputRef = useRef<HTMLInputElement>(null);
   /** The scrollable conversation container, auto-scrolled to the newest turn. */
   const conversationRef = useRef<HTMLDivElement>(null);
@@ -707,6 +750,7 @@ export default function ConciergeHome({
       { role: "user", text: answer },
     ]);
     setDraft("");
+    setAmountMode(false);
     setPending(true);
 
     // Store a typed start date (e.g. "12 Dec", "tomorrow") before extraction.
@@ -726,7 +770,7 @@ export default function ConciergeHome({
       // One extraction per turn. The server grounds the result; on any failure the
       // same field-aware fallback plus grounding runs locally (no fabricated fields).
       const asked: RequiredField | undefined = intake.asked ?? undefined;
-      let fields: Partial<TripContext> = {}; let routeOnly = false;
+      let fields: Partial<TripContext> = {}; let routeOnly = false; suggestedRef.current = undefined;
       try {
         const res = await fetch("/api/ai", {
           method: "POST",
@@ -734,11 +778,11 @@ export default function ConciergeHome({
           body: JSON.stringify({ action: "extract", text: answer, asked }),
         });
         if (!res.ok) throw new Error(`AI extract failed: ${res.status}`);
-        const data = (await res.json()) as { fields?: Partial<TripContext>; routeOnly?: boolean };
-        fields = data.fields ?? {}; routeOnly = data.routeOnly === true;
+        const data = (await res.json()) as { fields?: Partial<TripContext>; routeOnly?: boolean; suggested?: SuggestedFields };
+        fields = data.fields ?? {}; routeOnly = data.routeOnly === true; suggestedRef.current = data.suggested;
       } catch {
         const fb = fallbackExtractForField(answer, {}, asked);
-        const g = groundExtraction({ text: answer, asked, extracted: fb }); fields = g.fields; routeOnly = g.routeOnly;
+        const g = groundExtraction({ text: answer, asked, extracted: fb }); fields = g.fields; routeOnly = g.routeOnly; suggestedRef.current = extractKnownFields(answer).suggested;
       }
       const r = applyIntakeEvent({ type: "text", text: answer, extracted: fields, routeOnly });
       const askDate = shouldAskStartDate({
@@ -764,7 +808,10 @@ export default function ConciergeHome({
 
   /** Run one intake event: update the intake state and mirror the context into the local display. */
   function applyIntakeEvent(event: ChatEvent) {
-    const r = intakeStep(intake, event);
+    const suggested = suggestedRef.current;
+    suggestedRef.current = undefined;
+    const hasSuggested = event.type === "text" && !!suggested && Object.keys(suggested).length > 0;
+    const r = intakeStep(intake, hasSuggested ? ({ ...event, suggested } as ChatEvent) : event);
     setIntake(r.state);
     const ctx = r.state.context;
     setCaptured((prev) => capturedFromContext(event.type === "edit" ? {} : prev, ctx));
@@ -898,6 +945,10 @@ export default function ConciergeHome({
         days: sharedContext.context.durationDays,
       }).dates
     : "";
+  useEffect(() => {
+    setAmountMode(false);
+  }, [intake.asked]);
+
   const canSkip = intake.asked !== null && SKIPPABLE.includes(intake.asked);
   const showKeepCarried = intake.phase === "recap" && intake.asked === null;
 
@@ -910,7 +961,9 @@ export default function ConciergeHome({
     if (nextField === "origin" && !intake.context.origin && !intake.context.destination) {
       return EXAMPLE_PROMPTS;
     }
-    return SUGGESTIONS_BY_FIELD[nextField] ?? EXAMPLE_PROMPTS;
+    const base = SUGGESTIONS_BY_FIELD[nextField] ?? EXAMPLE_PROMPTS;
+    const confirm = confirmChipFor(intake);
+    return confirm ? [confirm, ...base.filter((s) => s !== confirm)] : base;
   }, [intake]);
 
   const lastUser =
@@ -982,7 +1035,7 @@ export default function ConciergeHome({
                 <input
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
-                  placeholder="From Delhi to Switzerland"
+                  placeholder={placeholderFor(intake)}
                   aria-label="Where are you travelling from and to?"
                 />
               </label>
@@ -1095,7 +1148,7 @@ export default function ConciergeHome({
             role="group"
             aria-label="Example prompts"
           >
-            {!inSummary && activeSuggestions.map((prompt) => (
+            {!inSummary && activeSuggestions.filter((p) => p !== AMOUNT_CHIP).map((prompt) => (
               <button
                 key={prompt}
                 type="button"
@@ -1105,6 +1158,19 @@ export default function ConciergeHome({
                 {prompt}
               </button>
             ))}
+            {!inSummary && activeSuggestions.includes(AMOUNT_CHIP) && (
+              <button
+                key={AMOUNT_CHIP}
+                type="button"
+                className="chat-chip press"
+                onClick={() => {
+                  setAmountMode(true);
+                  inputRef.current?.focus();
+                }}
+              >
+                {AMOUNT_CHIP}
+              </button>
+            )}
             {canSkip && (
               <button type="button" className="chat-chip press" onClick={skipQuestion}>
                 Skip
@@ -1124,7 +1190,7 @@ export default function ConciergeHome({
                 ref={inputRef}
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
-                placeholder="From Delhi to Switzerland"
+                placeholder={placeholderFor(intake, amountMode)}
                 aria-label="Your answer"
               />
             </label>

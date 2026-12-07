@@ -13,6 +13,7 @@ import {
 } from "@/lib/itinerary/constants";
 import { cleanNewActivityFields } from "@/lib/itinerary/activity-fields";
 import { isSafeMapsUrl } from "@/lib/itinerary/maps-link";
+import { sanitizeBudget } from "@/lib/budget-fit";
 import { cleanUsedName } from "@/lib/itinerary/text";
 import type { Activity, SourceLink, TripContext, TripDay } from "@/lib/types";
 
@@ -137,6 +138,12 @@ export function validateBatchRequest(
       dayCount,
       usedPlaces,
     };
+    // The budget is optional: keep it only when it is a bounded positive amount.
+    if ("budget" in value.context) {
+      const budget = sanitizeBudget((value.context as { budget?: unknown }).budget);
+      if (budget) value.context.budget = budget;
+      else delete value.context.budget;
+    }
     if (startDate !== undefined) value.startDate = startDate;
     if (dayTripsUsed !== undefined) value.dayTripsUsed = dayTripsUsed;
     return { ok: true, value, totalDays };

@@ -7,8 +7,14 @@ import { REQUIRED_FIELDS, MAX_QUESTIONS, type RequiredField } from "./preference
 import { fallbackPhrase } from "./intake-fallback";
 import { resolvePace } from "./itinerary/pace";
 import { resolveBudgetLevel } from "./cost-caps";
+import { budgetLevelFor } from "./budget-amount";
 
 export type FieldStatus = "unset" | "answered" | "skipped" | "carried";
+/** Unconfirmed values from vague wording ("short trip", "with friends"). Never part of `context`. */
+export interface SuggestedFields {
+  durationDays?: number;
+  travellers?: { adults: number; children: number };
+}
 export type IntakePhase = "recap" | "collecting" | "summary";
 
 export interface ChatIntakeState {
@@ -20,12 +26,14 @@ export interface ChatIntakeState {
   /** Questions asked so far. Re-asks are not counted. */
   questionsAsked: number;
   phase: IntakePhase;
+  /** Pending suggestions awaiting a yes. The field stays "unset" until confirmed or overridden. */
+  suggested?: SuggestedFields;
 }
 
 export type ChatEvent =
   | { type: "seed"; context: TripContext }
   /** `extracted` is already grounded by the caller. */
-  | { type: "text"; text: string; extracted: Partial<TripContext>; routeOnly?: boolean }
+  | { type: "text"; text: string; extracted: Partial<TripContext>; routeOnly?: boolean; suggested?: SuggestedFields }
   | { type: "skip" }
   | { type: "keep-carried" }
   | { type: "edit"; field: RequiredField; value: TripContext[RequiredField] | undefined }
@@ -59,6 +67,36 @@ export const SKIP_REFUSAL_TEXT = "I need this one to plan your trip.";
 export const SUMMARY_TEXT =
   "Here is your trip summary. Edit anything, then choose Generate itinerary.";
 export const REASK_PREFIX = "I did not catch a trip detail there.";
+
+const YES_REPLY = /^\s*(?:yes(?: please)?|yeah|yep|yup|sure(?: thing)?|ok(?:ay)?|sounds good|that works|go ahead|confirm)\s*[.!]*\s*$/i;
+const CONFIRM_CHIP = /^\s*confirm\s+\d+\s+(?:days?|adults?)\s*$/i;
+
+function isYesReply(text: unknown): boolean {
+  return typeof text === "string" && (YES_REPLY.test(text) || CONFIRM_CHIP.test(text));
+}
+
+function suggestionFor(state: ChatIntakeState, field: RequiredField): unknown {
+  if (field === "durationDays") return state.suggested?.durationDays;
+  if (field === "travellers") return state.suggested?.travellers;
+  return undefined;
+}
+
+function confirmPhrase(state: ChatIntakeState, field: RequiredField): string | undefined {
+  const s = suggestionFor(state, field);
+  if (field === "durationDays" && typeof s === "number" && s > 0) {
+    const lead = s === 3 ? "A weekend trip" : s === 4 ? "A short trip" : "A trip";
+    return `${lead} - shall we plan ${s} day${s === 1 ? "" : "s"}? Say yes or tell me the number of days.`;
+  }
+  if (field === "travellers" && s && typeof s === "object") {
+    const t = s as { adults: number; children: number };
+    return `Travelling with friends - shall I plan for ${formatValue("travellers", t)}? Say yes or tell me how many.`;
+  }
+  return undefined;
+}
+
+function questionFor(state: ChatIntakeState, field: RequiredField): string {
+  return confirmPhrase(state, field) ?? fallbackPhrase(field);
+}
 
 const LABELS: Record<RequiredField, string> = {
   origin: "From",
@@ -108,6 +146,33 @@ function isValidFieldValue(field: RequiredField, v: unknown): boolean {
   }
 }
 
+function isCountValue(v: unknown): v is number {
+  return typeof v === "number" && Number.isFinite(v) && v > 0;
+}
+
+function isBudgetAmount(v: unknown): v is NonNullable<TripContext["budget"]> {
+  if (!v || typeof v !== "object") return false;
+  const b = v as { amountInr?: unknown; basis?: unknown };
+  return (
+    typeof b.amountInr === "number" && Number.isFinite(b.amountInr) && b.amountInr > 0 &&
+    (b.basis === "total" || b.basis === "perPerson")
+  );
+}
+
+/**
+ * With a money budget and no level yet, derive the level once travellers and days are known.
+ * Until then budgetLevel stays unset while the budget field counts as answered.
+ */
+function resolveBudgetLevelFromAmount(context: TripContext): void {
+  if (!context.budget || context.budgetLevel !== undefined) return;
+  const level = budgetLevelFor({
+    budget: context.budget,
+    travellers: context.travellers,
+    durationDays: context.durationDays,
+  });
+  if (level) context.budgetLevel = level;
+}
+
 function blankStatus(): Record<RequiredField, FieldStatus> {
   const s = {} as Record<RequiredField, FieldStatus>;
   for (const f of REQUIRED_FIELDS) s[f] = "unset";
@@ -151,6 +216,14 @@ export function summaryRows(state: ChatIntakeState): SummaryRow[] {
   return REQUIRED_FIELDS.map((field) => {
     const st = state.status[field];
     const value = state.context[field];
+    if (field === "budgetLevel" && st === "answered" && state.context.budget) {
+      const b = state.context.budget;
+      const amount = `INR ${b.amountInr.toLocaleString("en-IN")} ${b.basis === "perPerson" ? "per person" : "total"}`;
+      return {
+        field, label: LABELS[field], display: hasValue(value) ? `${amount} (${String(value)})` : amount,
+        status: st, carried: false,
+      };
+    }
     if ((st === "answered" || st === "carried") && hasValue(value)) {
       return { field, label: LABELS[field], display: formatValue(field, value), status: st, carried: st === "carried" };
     }
@@ -188,14 +261,14 @@ function finish(base: ChatIntakeState, o: FinishOpts): { state: ChatIntakeState;
   const keepRecap = base.phase === "recap";
   const phase: IntakePhase = keepRecap ? "recap" : "collecting";
   if (next === o.prevAsked) {
-    return { state: { ...base, asked: next, phase }, message: lead + fallbackPhrase(next) };
+    return { state: { ...base, asked: next, phase }, message: lead + questionFor(base, next) };
   }
   if (base.questionsAsked >= MAX_QUESTIONS) {
     return { state: { ...base, asked: null, phase: "summary" }, message: lead + SUMMARY_TEXT };
   }
   return {
     state: { ...base, asked: next, phase, questionsAsked: base.questionsAsked + 1 },
-    message: lead + fallbackPhrase(next),
+    message: lead + questionFor(base, next),
   };
 }
 
@@ -254,6 +327,23 @@ export function step(state: ChatIntakeState, event: ChatEvent): ChatStep {
       const status = { ...base0.status };
       let appliedAsked = false;
       let appliedAny = false;
+      // A yes reply or the confirm chip answers the open field with its pending suggestion,
+      // unless the turn carries an explicit value for that field.
+      const asked = state.asked;
+      if (
+        asked &&
+        state.status[asked] === "unset" &&
+        isYesReply(event.text) &&
+        !hasValue(extracted[asked])
+      ) {
+        const s = suggestionFor(state, asked);
+        if (hasValue(s)) {
+          (context as Record<string, unknown>)[asked] = s;
+          status[asked] = "answered";
+          appliedAsked = true;
+          appliedAny = true;
+        }
+      }
       // A route-only turn updates the route even when it was already answered (design item 9).
       const routeTurn =
         event.routeOnly === true ||
@@ -277,7 +367,30 @@ export function step(state: ChatIntakeState, event: ChatEvent): ChatStep {
         appliedAny = true;
         if (isAsked) appliedAsked = true;
       }
+      // A money amount answers the budget question, whichever question is open.
+      if (isBudgetAmount(extracted.budget)) {
+        const prev = state.status.budgetLevel;
+        if (prev === "unset" || prev === "carried" || state.asked === "budgetLevel") {
+          const b = extracted.budget;
+          context.budget = { amountInr: b.amountInr, basis: b.basis, scope: "onGround", period: b.period === "day" ? "day" : "trip", raw: typeof b.raw === "string" ? b.raw : "" };
+          status.budgetLevel = "answered";
+          appliedAny = true;
+          if (state.asked === "budgetLevel") appliedAsked = true;
+        }
+      }
+      resolveBudgetLevelFromAmount(context);
+      // Later suggestions replace earlier ones per field. Suggestions for fields no longer unset are dropped.
+      const merged: SuggestedFields = { ...(state.suggested ?? {}) };
+      const incoming = event.suggested ?? {};
+      if (isCountValue(incoming.durationDays)) merged.durationDays = incoming.durationDays;
+      if (incoming.travellers && isValidFieldValue("travellers", incoming.travellers)) {
+        merged.travellers = { adults: incoming.travellers.adults, children: incoming.travellers.children };
+      }
+      if (status.durationDays !== "unset") delete merged.durationDays;
+      if (status.travellers !== "unset") delete merged.travellers;
       const base: ChatIntakeState = { ...base0, context, status, phase: "collecting" };
+      if (merged.durationDays !== undefined || merged.travellers !== undefined) base.suggested = merged;
+      else delete base.suggested;
       const prefix = state.asked && !appliedAsked && !appliedAny ? REASK_PREFIX : undefined;
       return { ...finish(base, { prevAsked: state.asked, prefix }), navigate: false };
     }
@@ -295,6 +408,7 @@ export function step(state: ChatIntakeState, event: ChatEvent): ChatStep {
       const status = { ...base0.status, [asked]: "skipped" as FieldStatus };
       const context = { ...base0.context };
       delete context[asked];
+      if (asked === "budgetLevel") delete context.budget;
       const base: ChatIntakeState = { ...base0, context, status, phase: "collecting" };
       return { ...finish(base, { prevAsked: null }), navigate: false };
     }
@@ -309,10 +423,13 @@ export function step(state: ChatIntakeState, event: ChatEvent): ChatStep {
         }
         (context as Record<string, unknown>)[event.field] = event.value;
         status[event.field] = "answered";
+        if (event.field === "budgetLevel") delete context.budget;
       } else {
         delete context[event.field];
         status[event.field] = "unset";
+        if (event.field === "budgetLevel") delete context.budget;
       }
+      resolveBudgetLevelFromAmount(context);
       const base: ChatIntakeState = { ...state, context, status };
       return { ...finish(base, { prevAsked: state.asked }), navigate: false };
     }

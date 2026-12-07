@@ -1,4 +1,5 @@
 import { formatInr } from "./itinerary-inr";
+import { onGroundLine, type OnGroundLineResult } from "./budget-fit";
 
 export type CostLineKey =
   | "flights"
@@ -48,6 +49,8 @@ export interface CostBreakdownInput {
   } | null;
   misc: { sumInr: number; source: string } | null;
   discount: { code: string; amountInr: number } | null;
+  /** Optional whole-party budget in INR. Absent means no budget line. */
+  budgetInr?: number | null;
 }
 
 export interface CostBreakdown {
@@ -56,6 +59,8 @@ export interface CostBreakdown {
   lines: CostLine[];
   totalInr: number;
   totalLabel: "Estimated total (priced items only)";
+  /** Present only when a budget amount exists. */
+  budget?: OnGroundLineResult;
 }
 
 export const FORBIDDEN_CERTAINTY_WORDS: readonly string[] = [
@@ -248,6 +253,8 @@ export function buildCostBreakdown(input: CostBreakdownInput): CostBreakdown {
   }
   const totalInr = Math.max(0, Math.round(sum - (disc ?? 0)));
 
+  // On-ground estimate is the activities line only (no stay, no flights).
+  const budget = onGroundLine(input.budgetInr, actAmt ?? 0);
   return {
     travellersLine: `Travellers: ${travellers} (${
       input.travellersSource === "context" ? "from trip details" : "from planner setting"
@@ -256,5 +263,6 @@ export function buildCostBreakdown(input: CostBreakdownInput): CostBreakdown {
     lines,
     totalInr,
     totalLabel: "Estimated total (priced items only)",
+    ...(budget ? { budget } : {}),
   };
 }

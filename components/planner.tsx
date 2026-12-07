@@ -68,6 +68,9 @@ import { useDisplayCurrency } from "@/components/use-display-currency";
 import { CurrencyToggle } from "@/components/currency-toggle";
 import { buildCostBreakdown } from "@/lib/cost-breakdown";
 import { CostBreakdown } from "@/components/cost-breakdown";
+import { onGroundLine, totalBudgetInr, perPersonPerDayInr } from "@/lib/budget-fit";
+import { fitToBudget, toFitCandidates, type FitSwap } from "@/lib/fit-to-budget";
+import { activityId } from "@/lib/itinerary-inr";
 import { aggregateTripCost, toTripPricing } from "@/lib/trip-cost-aggregate";
 import { PriceTierLabel } from "@/components/price-tier-label";
 import { priceTierText, dayCostText } from "@/lib/price-tier-text";
@@ -325,6 +328,9 @@ export default function Planner({ resultsOnly = false }: { resultsOnly?: boolean
   const focusDayRef = useRef<number | null>(null);
   const [limitNote, setLimitNote] = useState(false);
   const [dateNote, setDateNote] = useState("");
+  // Itinerary before the last "Fit to budget"; Undo restores it. fitGenRef drops stale re-price answers.
+  const [fitUndo, setFitUndo] = useState<Itinerary | null>(null);
+  const fitGenRef = useRef(0);
   /** Add a real named place (from Edit Day suggestions) as a new activity on a day. */
   /** Remove an activity (place) from a day by index, then re-price. */
   function removeDayActivity(dayNum: number, index: number) {
@@ -363,6 +369,8 @@ export default function Planner({ resultsOnly = false }: { resultsOnly?: boolean
   const ctxRooms = Number((sharedContext.context as { rooms?: unknown }).rooms);
   const roomsDerived = !(Number.isInteger(ctxRooms) && ctxRooms >= 1);
   const roomsCount = roomsDerived ? Math.max(1, Math.ceil(travellersCount / 2)) : ctxRooms;
+  // Money budget stated in the chat (whole party, INR). Undefined means no budget: nothing below changes.
+  const budgetTotalInr = totalBudgetInr(sharedContext.context.budget, travellersCount);
   // Deterministic, idempotent gamification state for this planning session.
   // XP lives on the account (server-validated); guests earn nothing.
   const [sessionSignedIn, setSessionSignedIn] = useState<boolean | null>(null);
@@ -770,6 +778,13 @@ export default function Planner({ resultsOnly = false }: { resultsOnly?: boolean
   function startPricing(it: Itinerary, destination: string) {
     const opts = { ...costOpts(), destination: destination.trim() || costOpts().destination };
     const req = toPricerRequest(destination, it, opts);
+    const fareNow = liveFareRef.current;
+    const pricerBudgetInr = perPersonPerDayInr(
+      budgetTotalInr,
+      travellersCount,
+      it.days.length,
+      sharedContext.context.budget?.period === "day" ? "day" : "trip",
+    );
     if (req.activities.length === 0 || !destination.trim()) return;
     const key = req.activities.map((a) => a.id).join("|");
     if (pricedKeysRef.current.has(key)) return;
@@ -789,6 +804,7 @@ export default function Planner({ resultsOnly = false }: { resultsOnly?: boolean
       activities: req.activities.slice(0, MAX_ACTIVITIES),
       budgetLevel: opts.budgetLevel,
       cityTier: resolveCityTier(opts.destination),
+      ...(pricerBudgetInr ? { budgetInr: pricerBudgetInr } : {}),
       origin: opts.origin,
       ...(noFlightRoute ? { routeFare: true } : {}),
     };
@@ -812,7 +828,88 @@ export default function Planner({ resultsOnly = false }: { resultsOnly?: boolean
       .catch(() => { settle(false); });
   }
 
+  /** Re-price only the swapped-in stops through the same pricer path as startPricing. */
+  function repriceSwapped(it: Itinerary, swaps: FitSwap[]) {
+    const destination = (route.destination || sharedContext.context.destination || "").trim();
+    if (!destination) return;
+    const opts = { ...costOpts(), destination };
+    const wanted = new Map<number, Set<string>>();
+    for (const s of swaps) wanted.set(s.day, (wanted.get(s.day) ?? new Set()).add(s.addedTitle));
+    const ids = new Set<string>();
+    it.days.forEach((d, di) => {
+      const dayNo = typeof d.day === "number" ? d.day : di + 1;
+      d.activities.forEach((a, i) => { if (wanted.get(dayNo)?.has(a.title)) ids.add(activityId(dayNo, a, i)); });
+    });
+    const req = toPricerRequest(destination, it, opts);
+    const activities = req.activities.filter((a) => ids.has(a.id)).slice(0, MAX_ACTIVITIES);
+    if (activities.length === 0) return;
+    const pricerBudgetInr = perPersonPerDayInr(
+      budgetTotalInr,
+      travellersCount,
+      it.days.length,
+      sharedContext.context.budget?.period === "day" ? "day" : "trip",
+    );
+    const gen = fitGenRef.current;
+    fetch("/api/activity-prices", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        destination: req.destination,
+        activities,
+        budgetLevel: opts.budgetLevel,
+        cityTier: resolveCityTier(opts.destination),
+        ...(pricerBudgetInr ? { budgetInr: pricerBudgetInr } : {}),
+        origin: opts.origin,
+      }),
+    })
+      .then((r) => { if (!r.ok) throw new Error("pricing " + r.status); return r.json(); })
+      .then((data: { prices?: PriceResult[] }) => {
+        const cur = stateRef.current;
+        if (gen !== fitGenRef.current || !cur || !Array.isArray(data.prices)) return;
+        const next = applyPriceResults(cur.itinerary, data.prices, opts);
+        const nextState = reprice(next);
+        setState(nextState);
+        stateRef.current = nextState;
+        sharedContext.setItinerary(next);
+      })
+      .catch(() => { /* keep the prices the stops already have */ });
+  }
+
+  /** Fit to budget: swap the priciest paid stops for cheaper ones nearby, then announce the result. */
+  function fitBudget() {
+    const cur = stateRef.current;
+    if (!cur || !budgetTotalInr) return;
+    const pool = toFitCandidates(cur.itinerary);
+    const res = pool.length < 2
+      ? null
+      : fitToBudget(cur.itinerary, budgetTotalInr, pool, { travellers: travellersCount });
+    if (!res || res.swaps.length === 0) { setProgressMsg("No cheaper options found nearby"); return; }
+    fitGenRef.current += 1;
+    setFitUndo(cur.itinerary);
+    const nextState = reprice(res.itinerary);
+    setState(nextState);
+    stateRef.current = nextState;
+    sharedContext.setItinerary(res.itinerary);
+    const n = res.swaps.length;
+    setProgressMsg(`Swapped ${n} ${n === 1 ? "activity" : "activities"} to fit your budget`);
+    repriceSwapped(res.itinerary, res.swaps);
+  }
+
+  /** Undo the last Fit to budget. */
+  function undoFit() {
+    const prev = fitUndo;
+    if (!prev) return;
+    fitGenRef.current += 1;
+    const s = reprice(prev);
+    setState(s);
+    stateRef.current = s;
+    sharedContext.setItinerary(prev);
+    setFitUndo(null);
+    setProgressMsg("Restored your previous itinerary");
+  }
+
   async function generate() {
+    setFitUndo(null);
     assistantGenRef.current += 1;
     setStatus("generating");
     setError("");
@@ -1066,6 +1163,8 @@ export default function Planner({ resultsOnly = false }: { resultsOnly?: boolean
       roomsCount,
       travellersCount,
       routeLabel,
+      budgetInr: budgetTotalInr,
+      onGroundEstimateInr: trip ? trip.activities.pricedInr : null,
     });
     let bytes: Uint8Array;
     try {
@@ -1331,13 +1430,15 @@ export default function Planner({ resultsOnly = false }: { resultsOnly?: boolean
         : null,
       misc: miscSum > 0 ? { sumInr: miscSum, source: "Web prices" } : null,
       discount: state.pricing.discount > 0 ? { code: state.pricing.coupon, amountInr: state.pricing.discount } : null,
+      budgetInr: budgetTotalInr,
     });
-  }, [state, trip, misc, travellersCount, ctxTravellers, roomsCount, roomsDerived, live.nights, live.stays, noFlight, liveFare, includeRouteFare]);
+  }, [state, trip, misc, travellersCount, ctxTravellers, roomsCount, roomsDerived, live.nights, live.stays, noFlight, liveFare, includeRouteFare, budgetTotalInr]);
   // Road/rail fare the user opted to add; the breakdown includes it, so the summary total must too.
   const selectedFareInr = costBreakdown?.lines.find((l) => l.key === "transport" && l.included)?.amountInr ?? 0;
   // Summary amounts: INR output is unchanged; converted amounts only when the local choice is active.
   const fmtSum = display.formatter;
   const SUM = (n: number) => (fmtSum.mode === "local" ? fmtSum.money(n, "total") : INR(n));
+  const summaryBudget = costBreakdown ? onGroundLine(budgetTotalInr, trip ? trip.activities.pricedInr : costBreakdown.lines.find((l) => l.key === "activities")?.amountInr ?? 0, (n) => SUM(n)) : null;
   // Key of the last slot attempt the driver launched (guards StrictMode double effects).
   const launchedRef = useRef("");
   // The Retry the user asked for: days to restore and the busy-flag key.
@@ -1791,7 +1892,7 @@ export default function Planner({ resultsOnly = false }: { resultsOnly?: boolean
                       Cost breakdown
                     </button>
                   </div>
-                  {trip && trip.composition && <p className="planner-summary__note">{trip.composition}</p>}<div id="planner-cost-breakdown">{costOpen && <CostBreakdown breakdown={costBreakdown} fmt={fmtSum} />}</div>
+                  {summaryBudget && <p className="planner-summary__note planner-summary__budget" data-budget-status={summaryBudget.status}>{summaryBudget.text}</p>}{summaryBudget && summaryBudget.status === "over" && <button type="button" className="chat-chip" onClick={fitBudget}>Fit to budget</button>}{fitUndo && <button type="button" className="chat-chip" onClick={undoFit}>Undo</button>}{trip && trip.composition && <p className="planner-summary__note">{trip.composition}</p>}<div id="planner-cost-breakdown">{costOpen && <CostBreakdown breakdown={costBreakdown} fmt={fmtSum} />}</div>
                 </>
               )}
               {/* AI pick justification. */}

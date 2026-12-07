@@ -46,6 +46,8 @@ export interface ItineraryCostOpts {
   origin?: string;
   destination?: string;
   budgetLevel?: BudgetLevel | string;
+  /** Optional budget in INR per person per day (flights excluded); sent to the pricer prompt only. */
+  budgetInr?: number;
 }
 
 /** Accepts only mode live or cached with a finite rate > 0; otherwise the documented fallback. */
@@ -159,6 +161,8 @@ export function toPricerRequest(
     req.cityTier = r.tier;
     if (r.origin) req.origin = r.origin;
   }
+  const bi = opts?.budgetInr;
+  if (typeof bi === "number" && Number.isFinite(bi) && bi >= 1) req.budgetInr = Math.round(bi);
   return req;
 }
 

@@ -2,6 +2,7 @@
  * Wire validation for the Trip Assistant. Pure, client-safe, never throws.
  * Hand-written validators (no zod). Imports types only.
  */
+import { sanitizeBudget } from "../budget-fit";
 import type { Itinerary } from "../types";
 import type {
   AssistantContext,
@@ -136,6 +137,8 @@ export function whitelistContext(raw: unknown): AssistantContext {
   if (travellers) out.travellers = travellers;
   const budgetLevel = nonEmptyStr(raw.budgetLevel, MAX_SHORT_FIELD_CHARS);
   if (budgetLevel !== undefined) out.budgetLevel = budgetLevel;
+  const budget = sanitizeBudget(raw.budget);
+  if (budget) out.budget = budget;
   const diet = nonEmptyStr(raw.diet, MAX_SHORT_FIELD_CHARS);
   if (diet !== undefined) out.diet = diet;
   const pace = nonEmptyStr(raw.pace, MAX_SHORT_FIELD_CHARS);

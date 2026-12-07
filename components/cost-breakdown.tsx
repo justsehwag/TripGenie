@@ -1,5 +1,6 @@
 import type { CostBreakdown, CostLine } from "@/lib/cost-breakdown";
 import { formatInr } from "@/lib/itinerary-inr";
+import { onGroundLine } from "@/lib/budget-fit";
 import type { MoneyFormatter } from "@/lib/currency/format";
 
 /** Returns the parsed URL only for http/https sources, otherwise null. */
@@ -84,6 +85,15 @@ export function CostBreakdown({
           {fmt ? fmt.money(breakdown.totalInr, "total") : formatInr(breakdown.totalInr)}
         </span>
       </p>
+      {breakdown.budget ? (
+        <p className="cost-breakdown__budget" data-budget-status={breakdown.budget.status}>
+          {onGroundLine(
+            breakdown.budget.budgetInr,
+            breakdown.budget.estimatedInr,
+            fmt ? (n) => fmt.money(n, "total") : formatInr,
+          )?.text}
+        </p>
+      ) : null}
     </div>
   );
 }

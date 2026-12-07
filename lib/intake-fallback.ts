@@ -5,7 +5,9 @@ import type { TripContext } from "./types";
 import type { ExtractionModel, RequiredField } from "./preference-controller";
 import { parseRoute, emptyRouteState } from "./route-intake";
 import { durationFromText } from "./date-intake";
+import { parseBudgetAmount } from "./budget-amount";
 import { validateDiet } from "./extraction-grounding";
+import { extractKnownFields, isSentenceLike, stripTrailingPhrases } from "./message-fields";
 
 const MIN_DURATION = 1;
 const MAX_DURATION = 30;
@@ -44,7 +46,7 @@ const QUESTIONS: Record<RequiredField, string> = {
   destination: "Where would you like to travel to?",
   durationDays: "How many days will your trip be?",
   travellers: "Who's joining you - how many adults and children?",
-  budgetLevel: "What's your budget level - budget, mid, or luxury?",
+  budgetLevel: "What's your budget? Pick a style, or type an amount in ₹ for food, activities and local travel (flights and hotels are priced separately).",
   diet: "Any food or dietary preferences we should plan around?",
   pace: "What pace would you like - relaxed, balanced, or packed?",
   interests: "What are you most interested in - culture, food, adventure, nature?",
@@ -68,23 +70,32 @@ export function fallbackExtractForField(
 
   // Always try the explicit route grammar first (From X to Y / X to Y).
   const route = parseRoute(text, emptyRouteState());
-  if (route.origin && !STOP.has(route.origin.toLowerCase())) out.origin = route.origin;
-  if (route.destination && !STOP.has(route.destination.toLowerCase())) out.destination = route.destination;
+  if (route.origin && !STOP.has(route.origin.toLowerCase()) && !isSentenceLike(route.origin)) out.origin = route.origin;
+  if (route.destination && !STOP.has(route.destination.toLowerCase()) && !isSentenceLike(route.destination)) out.destination = route.destination;
   const days = durationFromText(text);
   if (days !== null && Number.isFinite(days)) { const n = Math.trunc(days); if (n >= MIN_DURATION && n <= MAX_DURATION) out.durationDays = n; }
+
+  // Fields the message states, whichever question is open (explicit route wins).
+  const known = extractKnownFields(text).fields as Record<string, unknown>;
+  for (const k of Object.keys(known)) {
+    const o = out as Record<string, unknown>;
+    if (o[k] === undefined && known[k] !== undefined) o[k] = known[k];
+  }
 
   if (field === undefined) return out;
   const has = (out as Record<string, unknown>)[field] !== undefined;
   if (has) return out;
 
-  const placeText = text.replace(new RegExp("^\\s*(from|to)\\s+","i"), "").trim();
-  const looksLikePlace = !STOP.has(lower) && !STOP.has(placeText.toLowerCase()) && placeText.length >= 3 && new RegExp("^[a-z .'-]{3,45}$","i").test(placeText) && new RegExp("[aeiou]","i").test(placeText);
+  // "from X" states the origin, so it never answers the destination question.
+  if (field === "destination" && out.origin !== undefined && new RegExp("^\\s*from\\b","i").test(text)) return out;
+  const placeText = stripTrailingPhrases(text.replace(new RegExp("^\\s*(from|to)\\s+","i"), "").trim());
+  const looksLikePlace = !STOP.has(lower) && !STOP.has(placeText.toLowerCase()) && !isSentenceLike(placeText) && placeText.length >= 3 && new RegExp("^[a-z .'-]{3,45}$","i").test(placeText) && new RegExp("[aeiou]","i").test(placeText);
   switch (field) {
     case "origin": if (looksLikePlace) out.origin = titleCasePlace(placeText); break;
     case "destination": if (looksLikePlace) out.destination = titleCasePlace(placeText); break;
     case "durationDays": { const b = text.match(new RegExp("^\\s*(\\d{1,2})\\s*$")); if (b) { const n = Number(b[1]); if (n >= MIN_DURATION && n <= MAX_DURATION) out.durationDays = n; } break; }
     case "travellers": { const t = parseTravellers(text); if (t) out.travellers = t; break; }
-    case "budgetLevel": { if (/budget|cheap|economical/.test(lower)) out.budgetLevel = "budget"; else if (/lux/.test(lower)) out.budgetLevel = "luxury"; else if (/mid|moderate|standard/.test(lower)) out.budgetLevel = "mid"; break; }
+    case "budgetLevel": { const amt = parseBudgetAmount(text, { askedBudget: true }); if (amt) { out.budget = amt; break; } if (/budget|cheap|economical/.test(lower)) out.budgetLevel = "budget"; else if (/lux/.test(lower)) out.budgetLevel = "luxury"; else if (/mid|moderate|standard/.test(lower)) out.budgetLevel = "mid"; break; }
     case "pace": { if (/relax|slow|chill|easy/.test(lower)) out.pace = "relaxed"; else if (/pack|fast|busy|intense/.test(lower)) out.pace = "packed"; else if (/balanc|moderate/.test(lower)) out.pace = "balanced"; break; }
     case "diet": { const diet = validateDiet(text); if (diet !== null) out.diet = diet; break; }
     case "interests": { const parts = text.split(new RegExp("[,&/]|\\band\\b")).map((p) => p.trim()).filter((p) => p.length > 0); if (parts.length > 0) out.interests = parts.slice(0, 6); break; }

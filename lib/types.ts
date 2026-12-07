@@ -27,6 +27,8 @@ export interface TripContext {
   durationDays?: number;
   travellers?: { adults: number; children: number };
   budgetLevel?: string;
+  /** Money budget stated by the traveller, in INR. */
+  budget?: { amountInr: number; basis: "total" | "perPerson"; scope: "onGround"; period: "trip" | "day"; raw: string };
   diet?: string;
   pace?: string;
   interests?: string[];

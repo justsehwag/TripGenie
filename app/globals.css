@@ -10626,3 +10626,136 @@ main.shell:has(.planner-itinerary) .planner-results__aside {
 
 /* Tax/fee label shown next to prices (price-tax-labels). */
 .tax-label { color: var(--color-secondary-text); font-size: 0.8em; font-weight: 400; }
+
+/* === trip-summary-cost-design === */
+/* Duplicate fix: the hidden legacy strip must stay hidden (it is only kept in the DOM). */
+.planner-summary .summary-grid[hidden] { display: none; }
+
+/* Route line + ground-transport info pill */
+.planner-summary__route { line-height: 1.8; }
+.planner-summary__route .planner-summary__note[role="note"] {
+  display: inline-block; padding: 2px var(--space-sm); border-radius: var(--radius-pill);
+  background: hsl(214, 100%, 96%); border: 1px solid hsl(214, 95%, 88%);
+  color: hsl(214, 84%, 28%); font-size: var(--type-helper-size); line-height: 1.5; vertical-align: middle;
+}
+
+/* Final payable panel */
+.planner-summary .planner-summary__cost {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-sm);
+  margin: var(--space-md) 0 var(--space-sm); padding: var(--space-md);
+  background: var(--color-pale-mint); border: 1px solid var(--color-soft-green);
+  border-radius: var(--radius-lg); box-shadow: var(--shadow-sm);
+}
+.planner-summary .planner-summary__cost strong {
+  flex: 1 0 100%; font-size: 0.75rem; font-weight: 600; line-height: 1.4;
+  letter-spacing: 0.08em; text-transform: uppercase; color: #3f4b46;
+}
+.planner-summary .planner-summary__cost-amount {
+  font-size: 1.5rem; line-height: 1.2; font-weight: 700; color: var(--color-deep-pine);
+  font-variant-numeric: tabular-nums;
+}
+.planner-summary .planner-summary__cost-range {
+  margin-left: 0; padding: 2px var(--space-sm); border-radius: var(--radius-pill);
+  background: hsl(220, 14%, 95%); border: 1px solid hsl(220, 13%, 88%);
+  color: #3f4b46; font-size: var(--type-helper-size); line-height: 1.5; font-variant-numeric: tabular-nums;
+}
+.planner-summary .planner-summary__cost-toggle {
+  margin-left: auto; padding: var(--space-xs) var(--space-md); border: 1.5px solid var(--color-deep-emerald);
+  border-radius: var(--radius-pill); background: transparent; color: var(--color-deep-emerald);
+  font-weight: 600; text-decoration: none; min-height: 44px;
+  transition: background-color 150ms ease, transform 150ms ease;
+}
+.planner-summary .planner-summary__cost-toggle:hover { background: var(--color-emerald-tint); }
+.planner-summary .planner-summary__cost-toggle:active { transform: scale(0.98); }
+.planner-summary .planner-summary__cost-toggle[aria-expanded="true"] { background: var(--color-emerald-tint); }
+
+/* Helper notes (AI estimates / composition) and budget pill */
+.planner-summary .planner-summary__note:not([role="note"]) {
+  position: relative; margin: 0 0 var(--space-sm); padding-left: calc(var(--space-md) + 2px);
+  color: #55615b; font-size: var(--type-helper-size); line-height: var(--type-helper-line);
+}
+.planner-summary .planner-summary__note:not([role="note"])::before {
+  content: ""; position: absolute; left: 4px; top: 0.55em; width: 6px; height: 6px;
+  border-radius: 50%; background: var(--color-primary-green);
+}
+.planner-summary .planner-summary__note.planner-summary__budget {
+  display: inline-block; padding: 4px var(--space-md) 4px calc(var(--space-md) + 6px);
+  border-radius: var(--radius-pill); font-weight: 600; border: 1px solid transparent;
+}
+.planner-summary .planner-summary__note.planner-summary__budget::before { left: 10px; background: currentColor; }
+[data-budget-status="over"] { --budget-bg: hsl(0, 86%, 96%); --budget-fg: hsl(0, 70%, 32%); --budget-bd: hsl(0, 80%, 88%); }
+[data-budget-status="within"] { --budget-bg: hsl(142, 60%, 94%); --budget-fg: hsl(142, 80%, 20%); --budget-bd: hsl(142, 50%, 80%); }
+[data-budget-status="under"] { --budget-bg: hsl(214, 100%, 96%); --budget-fg: hsl(214, 84%, 28%); --budget-bd: hsl(214, 95%, 88%); }
+.planner-summary .planner-summary__note.planner-summary__budget[data-budget-status],
+.cost-breakdown__budget[data-budget-status] {
+  background: var(--budget-bg); color: var(--budget-fg); border-color: var(--budget-bd);
+}
+.cost-breakdown__budget[data-budget-status] {
+  display: inline-block; margin: var(--space-sm) 0 0; padding: 4px var(--space-md);
+  border-radius: var(--radius-pill); border: 1px solid var(--budget-bd); font-weight: 600;
+}
+
+/* Breakdown card */
+.planner-summary .cost-breakdown {
+  margin: 0 0 var(--space-md); padding: var(--space-md); background: #fff;
+  border: 1px solid hsl(220, 13%, 91%); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm);
+  animation: tsc-cost-open 180ms ease-out;
+}
+.cost-breakdown__head {
+  margin: 0 0 var(--space-sm); padding: var(--space-sm) var(--space-md);
+  background: var(--color-muted-bg); border-radius: var(--radius-md); color: #55615b;
+}
+.cost-breakdown__travellers, .cost-breakdown__rooms { color: #55615b; }
+.cost-breakdown__lines { display: grid; gap: var(--space-sm); }
+.cost-breakdown__line {
+  padding: var(--space-sm) var(--space-md); border-bottom: 0;
+  border-left: 4px solid var(--color-primary-green); border-radius: var(--radius-sm);
+  background: var(--color-muted-bg); align-items: baseline;
+}
+.cost-breakdown__line[data-line-key*="stay"] { border-left-color: var(--color-deep-emerald); }
+.cost-breakdown__line[data-line-key*="activit"] { border-left-color: var(--color-action-orange); }
+.cost-breakdown__line[data-line-key*="flight"], .cost-breakdown__line[data-line-key*="route"] { border-left-color: hsl(214, 84%, 56%); }
+.cost-breakdown__amount { font-weight: 700; color: var(--color-deep-pine); }
+.cost-breakdown__line .cost-breakdown__source,
+.cost-breakdown__line .tax-label {
+  display: inline-block; justify-self: start; padding: 1px var(--space-sm); border-radius: var(--radius-pill);
+  background: var(--color-emerald-tint); color: #05604b; font-size: 0.75rem; line-height: 1.5; font-style: normal;
+}
+.cost-breakdown__line .tax-label { background: hsl(38, 90%, 94%); color: hsl(30, 80%, 26%); grid-column: 1 / -1; }
+.cost-breakdown__source a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.cost-breakdown__line .cost-breakdown__note { color: #55615b; }
+.cost-breakdown__line--unpriced, .cost-breakdown__line--excluded {
+  background: transparent; border-left-color: hsl(220, 13%, 83%); color: #55615b;
+}
+.cost-breakdown__line--unpriced .cost-breakdown__amount, .cost-breakdown__line--excluded .cost-breakdown__amount {
+  font-weight: 400; color: #55615b; font-style: italic;
+}
+.cost-breakdown__fx-note { margin: var(--space-sm) 0 0; color: #55615b; }
+.cost-breakdown__total {
+  margin: var(--space-sm) calc(-1 * var(--space-md)) calc(-1 * var(--space-md)); padding: var(--space-md);
+  background: var(--color-pale-mint); border-top: 1px solid var(--color-soft-green);
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg); color: var(--color-deep-pine);
+}
+.cost-breakdown__total-amount { font-size: 1.125rem; font-weight: 700; }
+.cost-breakdown__budget[data-budget-status] { margin: var(--space-md) 0 0; }
+
+@keyframes tsc-cost-open {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (max-width: 480px) {
+  .planner-summary .planner-summary__cost { padding: var(--space-md) var(--space-sm); }
+  .planner-summary .planner-summary__cost-toggle { margin-left: 0; flex: 1 0 100%; justify-content: center; }
+  .planner-summary .planner-summary__cost-amount { font-size: 1.375rem; }
+  .cost-breakdown__line { padding: var(--space-sm); }
+}
+@media (min-width: 768px) {
+  .planner-summary .planner-summary__cost-amount { font-size: 1.75rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .planner-summary .cost-breakdown { animation: none; }
+  .planner-summary .planner-summary__cost-toggle { transition: none; }
+  .planner-summary .planner-summary__cost-toggle:active { transform: none; }
+}

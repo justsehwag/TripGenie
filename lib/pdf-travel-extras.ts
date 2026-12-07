@@ -16,6 +16,8 @@
 import type { PdfFlightSlot, PdfStaySlot, PdfTravelExtras } from "./pdf";
 import type { FlightAvailability } from "./flight-availability";
 import { GROUND_TRANSPORT_NOTE, NO_FLIGHTS_FOR_DATES } from "./flight-availability";
+import { onGroundLine } from "./budget-fit";
+import { formatInr } from "./itinerary-inr";
 import { partyFare } from "./pricing";
 import { flightTaxLabel, hotelTaxLabel, type TaxStatus } from "./tax-labels";
 import { toTripPricing, type TripCost } from "./trip-cost-aggregate";
@@ -57,6 +59,10 @@ export interface BuildTravelExtrasInput {
   travellersCount: number;
   /** The "(origin) to (destination)" label exportPdf already builds. */
   routeLabel: string;
+  /** Whole-party budget in INR. Absent means no budget: output is unchanged. */
+  budgetInr?: number | null;
+  /** On-ground estimate (planner trip.activities.pricedInr). Falls back to the pricing activities line. */
+  onGroundEstimateInr?: number | null;
 }
 
 export function buildTravelExtras(i: BuildTravelExtrasInput): PdfTravelExtras {
@@ -113,10 +119,21 @@ export function buildTravelExtras(i: BuildTravelExtrasInput): PdfTravelExtras {
   }
 
   const pricing = trip ? toTripPricing(trip) : i.fallbackPricing ?? null;
+  const onGroundEst =
+    typeof i.onGroundEstimateInr === "number" && Number.isFinite(i.onGroundEstimateInr)
+      ? i.onGroundEstimateInr
+      : trip
+        ? trip.activities.pricedInr
+        : pricing
+          ? pricing.activities
+          : 0;
+  // " - " separators: the PDF's WinAnsi fonts cannot encode "·".
+  const budget = onGroundLine(i.budgetInr, onGroundEst, formatInr, " - ");
   return {
     stay,
     flight,
     stayInTotalInr: pricing ? pricing.stay : 0,
     flightInTotalInr: pricing ? pricing.flight : 0,
+    ...(budget ? { budget: { status: budget.status, text: budget.text } } : {}),
   };
 }
