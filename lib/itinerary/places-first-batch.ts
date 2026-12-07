@@ -32,6 +32,7 @@ import {
   type PlacesBudget,
 } from "./candidate-search";
 import { filterCandidates } from "./candidate-filter";
+import { dietQueries, filterForDiet } from "./diet";
 import {
   BATCH_DAYS,
   BATCH_REQUEST_BUDGET_MS,
@@ -57,6 +58,8 @@ import type { PlanContext } from "./plan-check";
 import { runPlanner, type PlannerState } from "./plan-run";
 import { fitSequence, mealKind, parseArrivalMin, scheduleBatch, type DaySpec, type ScheduleResult } from "./scheduler";
 import { destinationCentre } from "./verification-cache";
+import { correctDestinationName } from "@/lib/destination-correct";
+import { isMustSee } from "./popularity";
 
 export interface PlacesFirstDeps {
   /** Planner only. Absent: planner is "fallback". */
@@ -137,9 +140,15 @@ function landmarksFor(cache: CandidateCache | undefined): Map<string, PlaceCandi
   return m;
 }
 
-function mergePool(pool: PlaceCandidate[], extra: readonly PlaceCandidate[] | null, seen: Set<string>): void {
+function mergePool(
+  pool: PlaceCandidate[],
+  extra: readonly PlaceCandidate[] | null,
+  seen: Set<string>,
+  diet?: unknown,
+): void {
   if (!extra) return;
-  for (const c of extra) {
+  // A vegetarian, vegan or Jain trip never gets a meat or seafood place into the pool.
+  for (const c of filterForDiet(extra, diet)) {
     if (!c || typeof c.placeId !== "string" || seen.has(c.placeId)) continue;
     seen.add(c.placeId);
     pool.push(c);
@@ -187,8 +196,11 @@ async function execute(
   const fullDeadline = start + (deps.budgetMs ?? BATCH_REQUEST_BUDGET_MS);
   const internalDeadline = fullDeadline - RESPONSE_MARGIN_MS;
   const context = req.context;
-  const destination = String(context.destination ?? "").trim();
+  // A mistyped name ("duabi") is corrected once, so the landmark search, the in-destination
+  // check, the centre lookup and the enrichment all use the real name.
+  const destination = correctDestinationName(String(context.destination ?? ""));
   const interests = context.interests;
+  const diet = context.diet;
 
   const budget = createPlacesBudget({
     maxRequests: MAX_PLACES_REQUESTS_PER_BATCH,
@@ -248,10 +260,18 @@ async function execute(
   // A failure or an empty answer ([]) leaves the pool as it was.
   const landmarks = searchLandmarks(destination, sd);
   flights.push(landmarks);
-  const searches: Promise<PlaceCandidate[] | null>[] = plan.textQueries.map((q) => track(searchText(q, sd)));
+  // Vegetarian, vegan or Jain: two vegetarian restaurant searches replace the last base queries,
+  // so the batch stays inside the same Places budget (1 landmark + 5 text + 1 nearby, 1 to widen).
+  const dietText = dietQueries(destination, diet);
+  const baseQueries = dietText.length > 0 ? plan.textQueries.slice(0, 3) : plan.textQueries;
+  const searches: Promise<PlaceCandidate[] | null>[] = [...baseQueries, ...dietText].map((q) =>
+    track(searchText(q, sd)),
+  );
   if (centre) searches.push(track(searchNearby(centre, plan.nearbyRadiusM, plan.nearbyTypes, sd)));
-  mergePool(pool, await landmarks, seen);
-  for (const found of await Promise.all(searches)) mergePool(pool, found, seen);
+  const landmarkList = await landmarks;
+  const landmarkIds = new Set(landmarkList.map((c) => c.placeId));
+  mergePool(pool, landmarkList, seen, diet);
+  for (const found of await Promise.all(searches)) mergePool(pool, found, seen, diet);
 
   // 5-7. Filter, schedule, widen.
   const usedKeys = new Set(req.usedPlaces.map((p) => nameKey(p)));
@@ -262,13 +282,26 @@ async function execute(
   // Must-see pins for the days still to plan in the whole trip (this request's days and later),
   // computed once here so the scheduler, the planner and every repair share them.
   const pinsByDay = new Map<number, PinCandidate[]>();
+  // The interest filter must not remove the destination's best-known places (Burj Khalifa and
+  // The Dubai Mall for a "culture" trip): well-reviewed landmark results that pass every other
+  // check (open, in the destination, not used) stay in the pool whatever the interests are.
+  const withLandmarks = (keptByInterest: PlaceCandidate[]): PlaceCandidate[] => {
+    if (!categories) return keptByInterest;
+    const have = new Set(keptByInterest.map((c) => c.placeId));
+    const loose = filterCandidates(
+      pool.filter((c) => landmarkIds.has(c.placeId) && isMustSee(c)),
+      { destination, centre, usedKeys },
+    ).kept;
+    const extra = loose.filter((c) => !have.has(c.placeId));
+    return extra.length > 0 ? [...keptByInterest, ...extra] : keptByInterest;
+  };
   try {
     const tripLeft = Math.max(req.dayCount, totalDays - req.fromDay + 1);
     const tripSpecs = buildSpecs({ ...req, dayCount: tripLeft }, totalDays);
-    const first = filterCandidates(pool, { destination, centre, usedKeys, categories });
+    const first = withLandmarks(filterCandidates(pool, { destination, centre, usedKeys, categories }).kept);
     const pins = planPins({
       pool,
-      kept: first.kept,
+      kept: first,
       tripSpecs,
       usedKeys,
       batchDays: specs.map((s) => s.day),
@@ -286,12 +319,12 @@ async function execute(
   let schedule: ScheduleResult = { days: [], shortDays: [], emptyDays: [] };
   const run = (): void => {
     const f = filterCandidates(pool, { destination, centre, usedKeys, categories });
-    kept = f.kept;
+    kept = withLandmarks(f.kept);
     counts.closed = f.dropped.closed;
     counts.outside = f.dropped.outside;
     counts.duplicate = f.dropped.duplicate;
     counts.excludedType = f.dropped.excludedType;
-    schedule = scheduleBatch({ days: specs, pool: kept, interests, pace });
+    schedule = scheduleBatch({ days: specs, pool: kept, interests, pace, diet });
   };
   run();
 
@@ -302,7 +335,7 @@ async function execute(
   steps.push(() => searchText(widen.text, sd));
   for (const step of steps.slice(0, MAX_WIDENING_STEPS)) {
     if (!belowMinimum(schedule) || budget.rateLimited || now() >= start + PLACES_PHASE_END_MS) break;
-    mergePool(pool, await track(step()), seen);
+    mergePool(pool, await track(step()), seen, diet);
     run();
   }
 
@@ -354,7 +387,7 @@ async function execute(
     flightDate: context.selectedFlight?.date,
     dates: specs.map((spec) => spec.date),
   };
-  const planned = await runPlanner(planCtx, buildPlannerInput(specs, sent, destination), {
+  const planned = await runPlanner(planCtx, buildPlannerInput(specs, sent, destination, diet), {
     invokeModel: deps.invokeModel,
     now,
     deadline: fullDeadline,

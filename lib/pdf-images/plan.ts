@@ -17,8 +17,7 @@
 
 import type { Activity, TripDay } from "../types";
 import type { SizeClass } from "../wiki-image-policy";
-import { chooseDayMedia, selectSlides } from "../itinerary/carousel";
-import { pickDayHeroes } from "../itinerary/hero";
+import { assignTripSlides, photoRefFromUrl } from "../itinerary/trip-photos";
 import { isValidPhotoRef } from "../itinerary/maps-link";
 import { buildPlacePhotoUrl } from "./sources";
 import { requestWidth } from "./sizing";
@@ -117,7 +116,8 @@ function usable(r: ResolvedUrl | undefined): r is ResolvedUrl {
 
 export function buildLoadPlan(input: BuildLoadPlanInput): LoadPlan {
   const days = Array.isArray(input.days) ? input.days : [];
-  const heroes = pickDayHeroes(days);
+  // Same trip-wide dedupe as the planner (task 10): cover first, then days in order.
+  const tripSlides = assignTripSlides(days, photoRefFromUrl(input.resolvedHeroUrl?.url));
 
   const plan: LoadPlan = { days: [] };
 
@@ -142,14 +142,12 @@ export function buildLoadPlan(input: BuildLoadPlanInput): LoadPlan {
 
     // Stops: photoRef else photos[0]; else the caller's already-rendered /api/image image.
     const stops: Array<{ activityIndex: number; source: PhotoSource }> = [];
-    let firstPhotographed: { ref: string; credit?: string } | null = null;
     for (let i = 0; i < activities.length; i++) {
       const a = activities[i];
       if (!a || typeof a !== "object") continue;
       const ref = stopRef(a);
       if (ref) {
         const credit = creditFor(a, ref);
-        if (!firstPhotographed) firstPhotographed = { ref, credit };
         if (stops.length < MAX_STOP_THUMBS_PER_DAY) {
           stops.push({ activityIndex: i, source: placesSource(ref, APP_THUMB_WIDTH, credit) });
         }
@@ -161,18 +159,13 @@ export function buildLoadPlan(input: BuildLoadPlanInput): LoadPlan {
       }
     }
 
-    // Header: hero.photoRef, else carousel's first slide, else first photographed stop,
-    // else the caller's /api/image day image.
+    // Header: the day's first trip-deduped slide (the same photo the app's day carousel
+    // opens on; never the cover photo or another day's photo), else the caller's
+    // /api/image day image. No photo is repeated to fill a header.
     let header: PhotoSource | undefined;
-    const hero = heroes.get(day.day);
-    if (hero && isValidPhotoRef(hero.photoRef)) {
-      header = placesSource(hero.photoRef, APP_HEADER_WIDTH, creditForRef(activities, hero.photoRef));
-    } else if (chooseDayMedia(activities) === "carousel") {
-      const slide = selectSlides(activities)[0];
-      if (slide) header = placesSource(slide.ref, APP_HEADER_WIDTH, creditForRef(activities, slide.ref));
-    }
-    if (!header && firstPhotographed) {
-      header = placesSource(firstPhotographed.ref, APP_HEADER_WIDTH, firstPhotographed.credit);
+    const slide = (tripSlides.get(day.day) ?? [])[0];
+    if (slide && isValidPhotoRef(slide.ref)) {
+      header = placesSource(slide.ref, APP_HEADER_WIDTH, creditForRef(activities, slide.ref));
     }
     if (!header) {
       const r = input.resolvedDayHeaderUrls?.get(day.day);

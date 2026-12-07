@@ -32,16 +32,15 @@ describe("buildLoadPlan", () => {
     expect((d.stops[1].source as { attribution?: string }).attribution).toBeUndefined();
   });
 
-  it("header prefers hero.photoRef, falls back to carousel slide then first photographed stop", () => {
-    // Day 2's only photo is already used by day 1's hero: hero map has no entry for day 2.
+  it("header is the day's first photo not used by an earlier day; never a repeat", () => {
     const shared = stop(1);
     const p = buildLoadPlan({ days: [day(1, [shared]), day(2, [{ ...shared }, stop(3, { verified: false })])], heroQuery: "x" });
     expect(p.days[0].header).toMatchObject({ ref: ref(1) });
-    // Day 2: hero has ref(3) (first unused), so header is ref(3).
+    // Day 2: ref(1) is taken by day 1, so its header is ref(3).
     expect(p.days[1].header).toMatchObject({ ref: ref(3) });
-    // Day with only a used photo: falls back to first photographed stop.
+    // Day with only a used photo: no header (placeholder), not a repeat (task 10).
     const q = buildLoadPlan({ days: [day(1, [stop(1)]), day(2, [stop(1)])], heroQuery: "x" });
-    expect(q.days[1].header).toMatchObject({ kind: "places", ref: ref(1) });
+    expect(q.days[1].header).toBeUndefined();
   });
 
   it("stop thumbnails: photoRef else photos[0], max 3, in order", () => {

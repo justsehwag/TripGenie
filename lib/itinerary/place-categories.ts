@@ -57,7 +57,7 @@ export const VISIT_MINUTES: Readonly<Record<string, number>> = Object.freeze({
 });
 
 /** Types that make a Stop restaurant-like, so meal windows apply. */
-export const MEAL_TYPES: readonly string[] = ["restaurant"];
+export const MEAL_TYPES: readonly string[] = ["restaurant", "vegetarian_restaurant", "vegan_restaurant"];
 
 /** Types that are never visit Stops (Text Search for "restaurants" can return hotels). */
 export const NON_VISIT_TYPES: readonly string[] = [

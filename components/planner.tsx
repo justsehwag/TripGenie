@@ -77,13 +77,14 @@ import { priceTierText, dayCostText } from "@/lib/price-tier-text";
 import { ItinerarySearch } from "@/components/itinerary-search";
 import { Highlight } from "@/components/highlight";
 import { filterItinerary } from "@/lib/itinerary/search";
-import { selectSlides, chooseDayMedia, formatTimeRange } from "@/lib/itinerary/carousel";
+import { formatTimeRange } from "@/lib/itinerary/carousel";
+import { assignTripSlides, dayMediaFor, photoRefFromUrl } from "@/lib/itinerary/trip-photos";
 import { LIMIT_NOTE, dateSpanNotice, TOTAL_NOTE, activitiesLabel, progressText, verifiedLabel, stopsLabel, unpricedLabel, priceBadgeText, ACTIVITIES_WEB_ONLY_LABEL } from "@/lib/itinerary/labels";
 import { ItineraryFailure, ItineraryBanner, DayHero, StopMeta, PriceCellNote, PlaceholderCard } from "@/components/itinerary-parts";
 import type { SourceLink } from "@/lib/types";
 import { usePageAssistantContext } from "@/components/use-page-assistant-context";
 import { planHeading } from "@/lib/plan-heading";
-import { DidYouMeanHint } from "@/components/did-you-mean-hint";
+import { DidYouMeanHint } from "@/components/did-you-mean-hint"; import { correctDestinationName } from "@/lib/destination-correct";
 import type { AppliedEdit } from "@/lib/assistant/types";
 
 const undatedNote = (n: number) => (n === 1 ? "Planned as Day 1 without calendar dates." : `Planned as Day 1 to Day ${n} without calendar dates.`);
@@ -183,6 +184,7 @@ function TripCover({
   dateRange,
   dayCount,
   travellers,
+  onCoverUrl,
 }: {
   title: string;
   destination: string;
@@ -190,9 +192,12 @@ function TripCover({
   dateRange: string;
   dayCount: number;
   travellers: number;
+  onCoverUrl?: (url: string | null) => void;
 }) {
   const query = destination.trim() || title.trim() || "travel destination";
   const { url, srcSet, alt, onError } = useDestinationImage(query, 0, "cover");
+  // Report the cover photo so no day photo repeats it (task 10).
+  useEffect(() => { onCoverUrl?.(url ?? null); }, [url, onCoverUrl]);
   return (
     <header className="trip-cover reveal" aria-label="Trip overview">
       <div className="trip-cover__frame image-frame">
@@ -325,6 +330,9 @@ export default function Planner({ resultsOnly = false }: { resultsOnly?: boolean
   }, []);
   const [progressMsg, setProgressMsg] = useState("");
   const [retryBusy, setRetryBusy] = useState<Record<string, boolean>>({});
+  // Trip cover URL (reported by TripCover) so no day photo repeats it; each photo is used once per trip.
+  const [coverUrl, setCoverUrl] = useState<string | null>(null);
+  const tripSlides = assignTripSlides(state ? state.itinerary.days : [], photoRefFromUrl(coverUrl));
   const focusDayRef = useRef<number | null>(null);
   const [limitNote, setLimitNote] = useState(false);
   const [dateNote, setDateNote] = useState("");
@@ -918,7 +926,7 @@ export default function Planner({ resultsOnly = false }: { resultsOnly?: boolean
 
     // Prefer the shared context destination; otherwise parse the free-text box.
     const r = parseRoute(request, emptyRouteState());
-    const destination = sharedContext.context.destination ?? r.destination;
+    const destination = correctDestinationName(sharedContext.context.destination ?? r.destination);
     if (destination) {
       r.destination = destination;
       if (!r.origin && sharedContext.context.origin) r.origin = sharedContext.context.origin;
@@ -1769,6 +1777,7 @@ export default function Planner({ resultsOnly = false }: { resultsOnly?: boolean
                 serif title/dates/destination/travellers metadata. Uses only
                 existing planner data; no field is invented. */}
             <TripCover
+              onCoverUrl={setCoverUrl}
               title={state.itinerary.title}
               destination={route.destination || sharedContext.context.destination || ""}
               origin={route.origin || sharedContext.context.origin || ""}
@@ -2035,8 +2044,8 @@ export default function Planner({ resultsOnly = false }: { resultsOnly?: boolean
                               Edit
                             </button>
                           </div>
-                          {chooseDayMedia(d.activities) === "carousel" ? (
-                            <DayCarousel slides={selectSlides(d.activities)} active />
+                          {dayMediaFor(d.activities, tripSlides.get(d.day) ?? []) === "carousel" ? (
+                            <DayCarousel slides={tripSlides.get(d.day) ?? []} active />
                           ) : (
                             <DayHero day={d} fallbackQuery={dayPlaceQuery(d, route.destination || sharedContext.context.destination || "")} />
                           )}

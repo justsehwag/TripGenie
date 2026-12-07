@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { parseRoute, emptyRouteState, routeConfirmed } from "@/lib/route-intake";
-import { durationFromText } from "@/lib/date-intake";
+import { durationFromText } from "@/lib/date-intake"; import { correctDestinationName } from "@/lib/destination-correct";
 import { illustration } from "@/lib/illustrations";
 import type { RouteState, TripContext } from "@/lib/types";
 import { REQUIRED_FIELDS, type RequiredField } from "@/lib/preference-controller";
@@ -711,7 +711,7 @@ export default function ConciergeHome({
           ? crypto.randomUUID()
           : null) ?? `draft-${Date.now().toString(36)}`;
     }
-    const destination = sharedContext.context.destination?.trim();
+    const destination = correctDestinationName(sharedContext.context.destination);
     const origin = sharedContext.context.origin?.trim();
     const name = destination
       ? origin

@@ -14,8 +14,10 @@ import { nameKey } from "./place-key";
 import { rankPlaces, type ScoredPlace } from "./popularity";
 import { mealKind, type DaySpec } from "./scheduler";
 
+// Per-trip cap raised from 8 to 14: a week-long trip has more than 8 must-sees. Per-day stays 2
+// so a day keeps room for the planner's own stops.
 export const MAX_PINS_PER_DAY = 2;
-export const MAX_PINS_PER_TRIP = 8;
+export const MAX_PINS_PER_TRIP = 14;
 
 /** The one neutral sentence for a pinned stop (passes the plan text rules: no price, time, URL or place name). */
 export const PINNED_STOP_SENTENCE = "One of the best-known sights here, a good pick for a first visit.";

@@ -20,6 +20,7 @@ import {
 } from "./hours";
 import { resolvePace, type DayLimits, type Pace } from "./pace";
 import { DEFAULT_VISIT_MINUTES, MEAL_TYPES, VISIT_MINUTES } from "./place-categories";
+import { filterForDiet, promoteVegMeals } from "./diet";
 import { HOURS_NOT_LISTED, TYPICAL_HOURS } from "./labels";
 
 /**
@@ -67,6 +68,8 @@ export interface ScheduleInput {
   pool: readonly PlaceCandidate[];
   interests: readonly unknown[] | undefined;
   pace: Pace;
+  /** Trip diet. Vegetarian, vegan or Jain: meat places are dropped and veg meals are tried first. */
+  diet?: string;
 }
 
 export interface ScheduleResult {
@@ -356,7 +359,11 @@ export function scheduleBatch(i: ScheduleInput): ScheduleResult {
     const days = Array.isArray(i?.days) ? i.days : [];
     const pace = resolvePace(i?.pace);
     const food = wantsFood(i?.interests);
-    let available = rank(Array.isArray(i?.pool) ? i.pool : []);
+    let available = promoteVegMeals(
+      filterForDiet(rank(Array.isArray(i?.pool) ? i.pool : []), i?.diet),
+      i?.diet,
+      mealKind,
+    );
 
     // Must-see pins: reserved for their own day, never taken by an earlier one.
     const reservedFor = new Map<string, number>();
