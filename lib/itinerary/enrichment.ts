@@ -6,8 +6,11 @@
  * - Tip, booking and best-time values are verbatim snippet texts (at most 240 characters).
  * - Bedrock is never called. The function never throws.
  */
-import { searxngBaseUrl, searxngSecretHeader, webPricingEnabled } from "@/lib/config";
+import { obscuraMaxBudgetMs, searxngBaseUrl, searxngSecretHeader, webPricingEnabled } from "@/lib/config";
 import { resolveBudgetLevel, resolveCityTier, type CostClass } from "@/lib/cost-caps";
+import { ENRICH_RESERVE_MS, MIN_STEP_MS } from "@/lib/itinerary/constants";
+// Type-only: a value import would create a cycle (lib/obscura/extract.ts imports pickWebPriceChecked from here).
+import type { ExtractionService, ExtractionStopInput } from "@/lib/obscura/service";
 import { MAX_SOURCES } from "@/lib/grounding/sources";
 import { extractPrices } from "@/lib/price-extractor";
 import type { SourceLink, WebDetail, WebDetails } from "@/lib/types";
@@ -28,6 +31,8 @@ export interface EnrichInput {
   name: string;
   primaryType: string | null;
   kind: "sight" | "meal";
+  /** True when Google Places listed no opening hours. Only read when `deps.obscura` is supplied. */
+  hoursUnlisted?: boolean;
 }
 export interface AcceptedPrice extends WebAccepted {
   kind: "entry" | "typical";
@@ -38,6 +43,8 @@ export interface EnrichedStop {
   price?: AcceptedPrice;
   /** The accepted web price with the cross-check flag, for the price fallback service. */
   candidate?: { price: AcceptedPrice; needsReference: boolean };
+  /** Opening hours read from a page by browser extraction. */
+  hours?: WebDetail;
 }
 export type EnrichmentStatus = "ok" | "partial" | "not-checked";
 export interface EnrichmentResult {
@@ -62,6 +69,8 @@ export interface EnrichmentDeps {
   config?: ResearchConfig;
   cache?: ResearchDeps["cache"];
   limiter?: ResearchDeps["limiter"];
+  /** Optional browser extraction for stops SearXNG left without a price or hours. Absent = no change. */
+  obscura?: ExtractionService;
 }
 
 export type DetailKind = "tip" | "booking" | "bestTime";
@@ -219,6 +228,52 @@ export function reportSearxngHealth(
   }
 }
 
+/** Fills price, candidate and hours for stops without them. Touches nothing else. */
+async function mergeObscura(
+  service: ExtractionService,
+  inputs: readonly ExtractionStopInput[],
+  out: Map<string, EnrichedStop>,
+  addSource: (title: string, url: string, host: string) => void,
+  room: number,
+): Promise<void> {
+  const budgetMs = Math.min(obscuraMaxBudgetMs(), room);
+  if (!(budgetMs >= MIN_STEP_MS)) return;
+  const found = await service.extractForStops(inputs, { budgetMs });
+  for (const input of inputs) {
+    const stop = out.get(input.placeId);
+    const results = found.get(input.placeId);
+    if (!stop || !results || !stop.webDetails.checked) continue;
+    for (const res of results) {
+      if (res.dataType !== "opening-hours" && res.price && input.needPrice && !stop.price) {
+        const accepted: AcceptedPrice = {
+          inr: res.price.inr,
+          sourceUrl: res.sourceUrl,
+          sourceHost: res.sourceHost,
+          checkedAt: res.retrievedAt,
+          basis: res.price.basis,
+          kind: res.price.kind,
+        };
+        if (!isValidWebFields(accepted)) continue;
+        stop.price = accepted;
+        stop.candidate = { price: accepted, needsReference: res.price.needsReference };
+        stop.webDetails.priceKind = accepted.kind;
+        addSource(res.sourceHost, res.sourceUrl, res.sourceHost);
+      } else if (res.dataType === "opening-hours" && res.hours && input.needHours && !stop.hours) {
+        const detail: WebDetail = {
+          text: res.hours.text,
+          sourceUrl: res.sourceUrl,
+          sourceHost: res.sourceHost,
+          checkedAt: res.retrievedAt,
+        };
+        if (detail.text.length < 1 || detail.text.length > MAX_SNIPPET_CHARS || !isValidWebFields(detail)) continue;
+        stop.hours = detail;
+        stop.webDetails.hours = detail;
+        addSource(res.sourceHost, res.sourceUrl, res.sourceHost);
+      }
+    }
+  }
+}
+
 function defaultConfig(): ResearchConfig {
   return { enabled: webPricingEnabled(), baseUrl: searxngBaseUrl(), secretHeader: searxngSecretHeader() };
 }
@@ -250,6 +305,10 @@ export async function enrichStops(
       return { id: s.placeId, title: meal ? `Lunch at ${s.name}` : s.name, costClass, costBasis: "person" };
     });
     const classOf = new Map(activities.map((a) => [a.id, a.costClass]));
+
+    // Elapsed time for the Obscura budget counts from here, so research time is subtracted from `cap`.
+    const obscuraNow = deps.now ?? (() => Date.now());
+    const obscuraStart = deps.obscura ? obscuraNow() : 0;
 
     const research = deps.research ?? researchPricing;
     const r = await research(
@@ -283,6 +342,7 @@ export async function enrichStops(
     };
     const answeredEmpty = r.stats.failed === 0;
     let checkedCount = 0;
+    const obscuraInputs: ExtractionStopInput[] = [];
 
     for (const s of list) {
       if (out.has(s.placeId)) continue;
@@ -337,6 +397,38 @@ export async function enrichStops(
         : { placeId: s.placeId, webDetails: details };
       if (candidate) stop.candidate = candidate;
       out.set(s.placeId, stop);
+      if (deps.obscura && s.kind !== "meal") {
+        const needPrice = !price;
+        const needHours = s.hoursUnlisted === true;
+        if (needPrice || needHours) {
+          obscuraInputs.push({
+            placeId: s.placeId,
+            name: s.name,
+            primaryType: s.primaryType,
+            kind: "sight",
+            needPrice,
+            needHours,
+            evidence: set,
+            costClass: classOf.get(s.placeId) ?? "paid-sight",
+            budget,
+            tier,
+          });
+        }
+      }
+    }
+
+    if (deps.obscura && obscuraInputs.length > 0) {
+      try {
+        await mergeObscura(
+          deps.obscura,
+          obscuraInputs,
+          out,
+          addSource,
+          cap - (obscuraNow() - obscuraStart) - ENRICH_RESERVE_MS,
+        );
+      } catch {
+        // keep the SearXNG result
+      }
     }
 
     const status: EnrichmentStatus =

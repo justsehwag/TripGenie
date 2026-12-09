@@ -1,0 +1,452 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  TripGenie itinerary grounding - SearXNG plus Obscura (headless browser for
+  page text extraction) and an authenticated HTTP sidecar, on one EC2 instance
+  (Graviton, Amazon Linux 2023). Caddy is the only public listener (80 and 443)
+  and terminates HTTPS with a Let's Encrypt certificate for an sslip.io hostname
+  derived from the instance public IP. SearXNG is served at / and requires the
+  SearXNG secret header; the sidecar is served at /obscura/* and requires the
+  Obscura secret header (the sidecar additionally checks a Bearer token).
+  SearXNG, Obscura and the sidecar publish no host port. Access is through
+  Session Manager only (no SSH port). No Elastic IP: the hostname changes only if
+  the instance is stopped and started; setup re-runs on every boot.
+
+# Sidecar code delivery (chosen: S3, not an inline heredoc).
+# The sidecar source is docs/obscura/sidecar/server.mjs. EC2 user data is limited
+# to 16 KB before base64 encoding and this template's setup script already uses a
+# large part of it, so the script is fetched at boot from an S3 object you upload
+# first (SidecarS3Bucket / SidecarS3Key). The instance role gets s3:GetObject on
+# that single object only. Optionally pin SidecarSha256 so a replaced object is
+# refused. Upload with:
+#   aws s3 cp docs/obscura/sidecar/server.mjs s3://<bucket>/<key>
+#   (sha256: Get-FileHash -Algorithm SHA256 docs/obscura/sidecar/server.mjs)
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC for the instance.
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: PUBLIC subnet that auto-assigns public IPv4 addresses, inside VpcId.
+  InstanceType:
+    Type: String
+    Default: t4g.medium
+    AllowedValues: [t4g.medium, t4g.large]
+    Description: Obscura needs more memory than SearXNG alone; t4g.small is not offered.
+  AmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64
+  SecretParameterName:
+    Type: String
+    Default: /tripgenie/searxng/header-secret
+    AllowedPattern: ^/[A-Za-z0-9/_.-]+$
+    Description: SSM SecureString holding the SearXNG shared secret header value (create it before deploying).
+  SecretHeaderName:
+    Type: String
+    Default: X-TripGenie-Search-Key
+    AllowedPattern: ^[A-Za-z0-9-]+$
+    Description: Must equal SEARXNG_SECRET_HEADER_NAME in the app.
+  ObscuraAuthTokenParameterName:
+    Type: String
+    Default: /tripgenie/obscura/auth-token
+    AllowedPattern: ^/[A-Za-z0-9/_.-]+$
+    Description: SSM SecureString holding the Bearer token the sidecar requires (create it before deploying).
+  ObscuraSecretParameterName:
+    Type: String
+    Default: /tripgenie/obscura/header-secret
+    AllowedPattern: ^/[A-Za-z0-9/_.-]+$
+    Description: SSM SecureString holding the Obscura secret header value checked by Caddy (create it before deploying).
+  ObscuraSecretHeaderName:
+    Type: String
+    Default: X-TripGenie-Obscura-Key
+    AllowedPattern: ^[A-Za-z0-9-]+$
+    Description: Header name Caddy requires on /obscura/*. Must equal the Obscura secret header name in the app.
+  SearxngImage:
+    Type: String
+    Default: docker.io/searxng/searxng:latest
+    Description: Pin a dated tag or digest for repeatable deploys.
+  CaddyImage:
+    Type: String
+    Default: docker.io/library/caddy:2
+  ObscuraImage:
+    Type: String
+    Default: ghcr.io/CHANGE_ME_OWNER/obscura:CHANGE_ME_PINNED_TAG
+    AllowedPattern: ^[A-Za-z0-9./_:@-]+$
+    Description: >-
+      Obscura image, an arm64-capable image pinned to a tag or sha256 digest
+      (name@sha256:...). The placeholder default makes setup stop with an error
+      until you replace it.
+  SidecarNodeImage:
+    Type: String
+    Default: docker.io/library/node:22-alpine
+    Description: Runs docs/obscura/sidecar/server.mjs. Pin a digest for repeatable deploys.
+  SidecarS3Bucket:
+    Type: String
+    AllowedPattern: ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$
+    Description: S3 bucket that holds server.mjs (see the comment at the top of this template).
+  SidecarS3Key:
+    Type: String
+    Default: obscura/sidecar/server.mjs
+    AllowedPattern: ^[A-Za-z0-9/_.-]+$
+    Description: S3 object key of server.mjs.
+  SidecarSha256:
+    Type: String
+    Default: ''
+    AllowedPattern: ^([A-Fa-f0-9]{64})?$
+    Description: Optional SHA-256 (hex) of server.mjs. When set, setup refuses a different file.
+  OwnerTag:
+    Type: String
+    Default: seshathri.y@ingrammicro.com
+  ActivityTag:
+    Type: String
+    Default: tripgenie
+  AutoscheduleTag:
+    Type: String
+    Default: 'false'
+    Description: FinOps autoschedule tag. 'false' keeps the instance always on so the hostname stays stable.
+  NameTag:
+    Type: String
+    Default: Seshathri Y
+  PurposeTag:
+    Type: String
+    Default: TripGenie - SearXNG and Obscura itinerary grounding
+
+Resources:
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: SearXNG and Obscura sidecar via Caddy - HTTPS 443 and HTTP 80 (ACME challenge and redirect) only. No SSH.
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+          Description: HTTPS (secret header checked by Caddy)
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+          Description: ACME HTTP-01 challenge and redirect to HTTPS
+      Tags:
+        - { Key: owner, Value: !Ref OwnerTag }
+        - { Key: activity, Value: !Ref ActivityTag }
+        - { Key: autoschedule, Value: !Ref AutoscheduleTag }
+        - { Key: Name, Value: !Ref NameTag }
+        - { Key: Purpose, Value: !Ref PurposeTag }
+
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: read-searxng-obscura-secrets
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ReadOnlyTheThreeSecrets
+                Effect: Allow
+                Action: ssm:GetParameter
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SecretParameterName}
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ObscuraAuthTokenParameterName}
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ObscuraSecretParameterName}
+              # SecureStrings use the AWS managed key alias/aws/ssm, whose ARN is
+              # not known to the template; the ViaService condition limits use of
+              # Decrypt to calls made by SSM.
+              - Sid: DecryptViaSsmOnly
+                Effect: Allow
+                Action: kms:Decrypt
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub ssm.${AWS::Region}.amazonaws.com
+              - Sid: ReadSidecarScriptOnly
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub arn:${AWS::Partition}:s3:::${SidecarS3Bucket}/${SidecarS3Key}
+      Tags:
+        - { Key: owner, Value: !Ref OwnerTag }
+        - { Key: activity, Value: !Ref ActivityTag }
+        - { Key: autoschedule, Value: !Ref AutoscheduleTag }
+        - { Key: Name, Value: !Ref NameTag }
+        - { Key: Purpose, Value: !Ref PurposeTag }
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref InstanceRole]
+
+  LaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      TagSpecifications:
+        - ResourceType: launch-template
+          Tags:
+            - { Key: owner, Value: !Ref OwnerTag }
+            - { Key: activity, Value: !Ref ActivityTag }
+            - { Key: autoschedule, Value: !Ref AutoscheduleTag }
+            - { Key: Name, Value: !Ref NameTag }
+            - { Key: Purpose, Value: !Ref PurposeTag }
+      LaunchTemplateData:
+        ImageId: !Ref AmiId
+        InstanceType: !Ref InstanceType
+        IamInstanceProfile: { Arn: !GetAtt InstanceProfile.Arn }
+        SecurityGroupIds: [!Ref SecurityGroup]
+        CreditSpecification: { CpuCredits: standard }
+        MetadataOptions:
+          HttpTokens: required
+          HttpEndpoint: enabled
+          # 1 = containers cannot reach instance metadata (they do not need it).
+          HttpPutResponseHopLimit: 1
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs:
+              VolumeType: gp3
+              VolumeSize: 20
+              Encrypted: true
+              DeleteOnTermination: true
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            set -euo pipefail
+            mkdir -p /opt/searxng
+            chmod 700 /opt/searxng
+
+            # Setup script. Re-runs on every boot (systemd unit below), so a new
+            # public IP after stop/start gets a new sslip.io hostname and certificate.
+            cat > /opt/searxng/setup.sh <<'SCRIPT'
+            #!/bin/bash
+            set -euo pipefail
+            exec >> /var/log/searxng-setup.log 2>&1
+            echo "=== setup $(date -u)"
+
+            HEADER_NAME="${SecretHeaderName}"
+            OBS_HEADER_NAME="${ObscuraSecretHeaderName}"
+            PARAM="${SecretParameterName}"
+            OBS_AUTH_PARAM="${ObscuraAuthTokenParameterName}"
+            OBS_SECRET_PARAM="${ObscuraSecretParameterName}"
+            REGION="${AWS::Region}"
+            OBSCURA_IMAGE="${ObscuraImage}"
+            SIDECAR_BUCKET="${SidecarS3Bucket}"
+            SIDECAR_KEY="${SidecarS3Key}"
+            SIDECAR_SHA256="${SidecarSha256}"
+
+            case "$OBSCURA_IMAGE" in
+              *CHANGE_ME*) echo "ObscuraImage is still the placeholder; set a pinned image and re-run"; exit 1;;
+            esac
+
+            if ! command -v docker >/dev/null; then
+              dnf install -y docker dnf-automatic
+              sed -i 's/^upgrade_type.*/upgrade_type = security/; s/^apply_updates.*/apply_updates = yes/' /etc/dnf/automatic.conf
+              systemctl enable --now dnf-automatic.timer
+            fi
+            systemctl enable --now docker
+
+            IP=""
+            for i in $(seq 1 60); do
+              TOKEN=$(curl -sS -X PUT http://169.254.169.254/latest/api/token -H "X-aws-ec2-metadata-token-ttl-seconds: 300" || true)
+              IP=$(curl -sSf -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/public-ipv4 || true)
+              if [ -n "$IP" ]; then break; fi
+              sleep 5
+            done
+            if [ -z "$IP" ]; then echo "no public IPv4 address"; exit 1; fi
+            HOST="$(echo "$IP" | tr . -).sslip.io"
+            echo "$HOST" > /opt/searxng/hostname
+
+            getp() { aws ssm get-parameter --region "$REGION" --name "$1" --with-decryption --query Parameter.Value --output text; }
+            SECRET=$(getp "$PARAM")
+            OBS_AUTH=$(getp "$OBS_AUTH_PARAM")
+            OBS_SECRET=$(getp "$OBS_SECRET_PARAM")
+            KEY=$(openssl rand -hex 32)
+            # Shared only by the obscura and sidecar containers; regenerated every boot.
+            CDP_TOKEN=$(openssl rand -hex 32)
+
+            mkdir -p /opt/searxng/searxng /opt/searxng/caddy /opt/obscura/sidecar
+
+            # Sidecar code: fetched from S3 (see the comment at the top of the template).
+            aws s3 cp --region "$REGION" "s3://$SIDECAR_BUCKET/$SIDECAR_KEY" /opt/obscura/sidecar/server.mjs
+            if [ -n "$SIDECAR_SHA256" ]; then
+              echo "$SIDECAR_SHA256  /opt/obscura/sidecar/server.mjs" | sha256sum -c -
+            fi
+            chmod 755 /opt/obscura /opt/obscura/sidecar
+            chmod 644 /opt/obscura/sidecar/server.mjs
+
+            cat > /opt/searxng/searxng/settings.yml <<EOF
+            use_default_settings: true
+            general:
+              instance_name: "tripgenie-search"
+              debug: false
+            server:
+              secret_key: "$KEY"
+              limiter: false
+              image_proxy: false
+              method: "GET"
+            search:
+              safe_search: 1
+              formats:
+                - html
+                - json
+              default_lang: "en"
+            engines:
+              - name: duckduckgo
+                engine: duckduckgo
+                disabled: false
+              - name: brave
+                engine: brave
+                disabled: false
+              # Off: Bing returns off-topic results and plain Google blocks AWS IPs.
+              # Google results still come through the default 'google cse' engine.
+              - name: bing
+                engine: bing
+                disabled: true
+              - name: google
+                engine: google
+                disabled: true
+              - name: wikipedia
+                engine: wikipedia
+                disabled: false
+            EOF
+
+            # /obscura/* needs the Obscura header; everything else needs the SearXNG header.
+            cat > /opt/searxng/caddy/Caddyfile <<EOF
+            $HOST {
+              encode zstd gzip
+              @obscuraPath path /obscura /obscura/*
+              handle @obscuraPath {
+                @obscuraAuthorized header $OBS_HEADER_NAME {\$OBSCURA_SECRET_HEADER_VALUE}
+                handle @obscuraAuthorized {
+                  uri strip_prefix /obscura
+                  reverse_proxy sidecar:8787
+                }
+                handle {
+                  respond "Forbidden" 403
+                }
+              }
+              @authorized header $HEADER_NAME {\$SEARXNG_SECRET_HEADER_VALUE}
+              handle @authorized {
+                reverse_proxy searxng:8080
+              }
+              handle {
+                respond "Forbidden" 403
+              }
+            }
+            EOF
+
+            # Plain bridge network (not --internal: Obscura must reach the public web).
+            # No container except Caddy publishes a port, so nothing else is reachable
+            # from outside the host.
+            docker network create searxng-internal 2>/dev/null || true
+            docker rm -f searxng obscura sidecar caddy 2>/dev/null || true
+
+            # SearXNG: no host port; only reachable from Caddy on the internal network.
+            docker run -d --name searxng --restart unless-stopped \
+              --network searxng-internal \
+              -v /opt/searxng/searxng:/etc/searxng \
+              -e SEARXNG_BASE_URL="https://$HOST/" \
+              --cap-drop ALL --cap-add CHOWN --cap-add SETGID --cap-add SETUID \
+              --security-opt no-new-privileges:true \
+              ${SearxngImage}
+
+            # Obscura: CDP server on 9222, robots.txt honoured, no stealth mode.
+            # No host port; only the sidecar reaches it, and only with the CDP token.
+            # --host 0.0.0.0 is needed because this command replaces the image's
+            # default CMD (the native binary binds 127.0.0.1 otherwise).
+            docker run -d --name obscura --restart unless-stopped \
+              --network searxng-internal \
+              --user 65532:65532 \
+              --cap-drop ALL --security-opt no-new-privileges:true \
+              --memory 1200m --cpus 1.5 \
+              -e OBSCURA_CDP_TOKEN="$CDP_TOKEN" \
+              "$OBSCURA_IMAGE" serve --port 9222 --host 0.0.0.0 --workers 2 --obey-robots
+
+            # Sidecar: authenticated HTTP front for Obscura. No host port; Caddy
+            # forwards /obscura/* to sidecar:8787.
+            docker run -d --name sidecar --restart unless-stopped \
+              --network searxng-internal \
+              --user 65532:65532 \
+              --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m \
+              --cap-drop ALL --security-opt no-new-privileges:true \
+              --memory 256m --cpus 0.5 \
+              -v /opt/obscura/sidecar/server.mjs:/app/server.mjs:ro \
+              -e SIDECAR_PORT=8787 \
+              -e SIDECAR_MAX_CONCURRENCY=2 \
+              -e OBSCURA_AUTH_TOKEN="$OBS_AUTH" \
+              -e OBSCURA_CDP_TOKEN="$CDP_TOKEN" \
+              -e OBSCURA_CDP_URL="ws://obscura:9222" \
+              ${SidecarNodeImage} node /app/server.mjs
+
+            docker run -d --name caddy --restart unless-stopped \
+              --network searxng-internal \
+              -p 80:80 -p 443:443 \
+              -e SEARXNG_SECRET_HEADER_VALUE="$SECRET" \
+              -e OBSCURA_SECRET_HEADER_VALUE="$OBS_SECRET" \
+              -v /opt/searxng/caddy/Caddyfile:/etc/caddy/Caddyfile:ro \
+              -v caddy-data:/data -v caddy-config:/config \
+              ${CaddyImage}
+
+            echo "setup complete for https://$HOST (SearXNG at /, Obscura at /obscura)"
+            SCRIPT
+            chmod 700 /opt/searxng/setup.sh
+
+            cat > /etc/systemd/system/searxng-setup.service <<'UNIT'
+            [Unit]
+            Description=TripGenie SearXNG and Obscura setup (re-applies hostname after IP changes)
+            After=network-online.target
+            Wants=network-online.target
+
+            [Service]
+            Type=oneshot
+            ExecStart=/opt/searxng/setup.sh
+            RemainAfterExit=yes
+
+            [Install]
+            WantedBy=multi-user.target
+            UNIT
+
+            systemctl daemon-reload
+            systemctl enable searxng-setup.service
+            systemctl start searxng-setup.service
+
+  Instance:
+    Type: AWS::EC2::Instance
+    Properties:
+      SubnetId: !Ref SubnetId
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LaunchTemplate
+        Version: !GetAtt LaunchTemplate.LatestVersionNumber
+      # Tags go on the RunInstances request itself (the FinOps policy checks
+      # aws:RequestTag for owner, activity and autoschedule on instance and volume).
+      PropagateTagsToVolumeOnCreation: true
+      Tags:
+        - { Key: owner, Value: !Ref OwnerTag }
+        - { Key: activity, Value: !Ref ActivityTag }
+        - { Key: autoschedule, Value: !Ref AutoscheduleTag }
+        - { Key: Name, Value: !Ref NameTag }
+        - { Key: Purpose, Value: !Ref PurposeTag }
+
+Outputs:
+  SearxngBaseUrl:
+    Description: Value for SEARXNG_BASE_URL in the app. Changes if the instance is stopped and started.
+    Value: !Join ['', ['https://', !Join ['-', !Split ['.', !GetAtt Instance.PublicIp]], '.sslip.io']]
+  SecretHeaderName:
+    Description: Value for SEARXNG_SECRET_HEADER_NAME in the app.
+    Value: !Ref SecretHeaderName
+  ObscuraBaseUrl:
+    Description: Value for OBSCURA_BASE_URL in the app (the sidecar path on the same host). Changes if the instance is stopped and started.
+    Value: !Join ['', ['https://', !Join ['-', !Split ['.', !GetAtt Instance.PublicIp]], '.sslip.io', '/obscura']]
+  ObscuraSecretHeaderName:
+    Description: Header name the app must send on Obscura requests.
+    Value: !Ref ObscuraSecretHeaderName
+  InstanceId:
+    Description: Use with Session Manager - aws ssm start-session --target <id>
+    Value: !Ref Instance
+  PublicIp:
+    Value: !GetAtt Instance.PublicIp

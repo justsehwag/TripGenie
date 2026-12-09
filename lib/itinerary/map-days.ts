@@ -13,6 +13,7 @@ import type { EnrichedStop } from "./enrichment";
 import type { FallbackOutcome } from "./price-fallback";
 import { buildMapsUrl } from "./maps-link";
 import { MAX_PHOTOS_PER_STOP, TITLE_CHARS } from "./constants";
+import { TYPICAL_HOURS } from "./labels";
 import { nameKey } from "./place-key";
 import { areaOfAddress, fallbackTitle, type PolishApplied, type PolishAppliedStop } from "./polish-check";
 import type { ScheduleResult } from "./scheduler";
@@ -164,6 +165,15 @@ export function mapDays(input: MapDaysInput): MapDaysResult {
           input.enrichmentUnavailable === true && e.webDetails.checked === false
             ? { ...e.webDetails, unavailable: true }
             : e.webDetails;
+        // Browser-extracted hours fill the opening-hours line only when Google gave none.
+        const h = e.webDetails.hours;
+        if (h && typeof h.text === "string" && h.text !== "") {
+          if (!act.openingHours) {
+            act.openingHours = h.text;
+            act.hoursLabel = TYPICAL_HOURS;
+          }
+          used.add(h.sourceUrl);
+        }
       }
       if (price) {
         act.cost = Math.max(0, Math.round(price.inr));

@@ -252,3 +252,184 @@ export function wikimediaContact(): string {
   const v = (process.env.TRIPGENIE_WIKIMEDIA_CONTACT ?? "").trim();
   return v === "" ? DEFAULT_WIKIMEDIA_CONTACT : v;
 }
+
+// ---------------------------------------------------------------------------
+// Obscura browser extraction (server-only; never on `AwsConfig`)
+// ---------------------------------------------------------------------------
+
+/** Placeholder contact URL; counts as "not configured". */
+const OBSCURA_PLACEHOLDER_CONTACT_PREFIX = "https://example.com/";
+
+/** Parse an integer env value and clamp it to [min, max]; malformed gives the default. */
+function obscuraIntEnv(name: string, def: number, min: number, max: number): number {
+  const raw = (process.env[name] ?? "").trim();
+  if (raw === "" || !/^[+-]?\d+(\.\d+)?$/.test(raw)) return def;
+  const n = Math.trunc(Number(raw));
+  if (!Number.isFinite(n)) return def;
+  return Math.min(max, Math.max(min, n));
+}
+
+/**
+ * Whether Obscura browser extraction is switched on. Read on every call from
+ * `TRIPGENIE_OBSCURA_ENABLED`; on only for `true` or `1` (trimmed,
+ * case-insensitive), off for anything else.
+ */
+export function obscuraEnabled(): boolean {
+  const v = (process.env.TRIPGENIE_OBSCURA_ENABLED ?? "").trim().toLowerCase();
+  return v === "true" || v === "1";
+}
+
+/**
+ * Server-only accessor for the Obscura sidecar base URL (`OBSCURA_BASE_URL`).
+ * Same rules as `searxngBaseUrl`: https only, no credentials, returns
+ * `origin + pathname` without trailing slashes, otherwise "".
+ */
+export function obscuraBaseUrl(): string {
+  const raw = env("OBSCURA_BASE_URL", "");
+  if (raw === "") return "";
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return "";
+  }
+  if (url.protocol !== "https:") return "";
+  if (url.username !== "" || url.password !== "") return "";
+  return (url.origin + url.pathname).replace(/\/+$/, "");
+}
+
+/**
+ * Server-only accessor for the sidecar Bearer token (`OBSCURA_AUTH_TOKEN`).
+ * Returns "" unless it has at least 32 characters and no CR or LF. Never log it.
+ */
+export function obscuraAuthToken(): string {
+  const token = env("OBSCURA_AUTH_TOKEN", "");
+  if (token.length < 32) return "";
+  if (/[\r\n]/.test(token)) return "";
+  return token;
+}
+
+/**
+ * Server-only accessor for the Obscura secret header. Returns `null` unless
+ * `OBSCURA_SECRET_HEADER_NAME` (a valid HTTP token) and
+ * `OBSCURA_SECRET_HEADER_VALUE` (no CR or LF) are both non-empty after trimming.
+ */
+export function obscuraSecretHeader(): { name: string; value: string } | null {
+  const name = env("OBSCURA_SECRET_HEADER_NAME", "");
+  const value = env("OBSCURA_SECRET_HEADER_VALUE", "");
+  if (name === "" || value === "") return null;
+  if (!/^[A-Za-z0-9-]+$/.test(name)) return null;
+  if (/[\r\n]/.test(value)) return null;
+  return { name, value };
+}
+
+/**
+ * Contact URL placed in the crawler User-Agent (`OBSCURA_USER_AGENT_CONTACT`).
+ * Returns "" unless it is an https URL without credentials and is not the
+ * `https://example.com/...` placeholder.
+ */
+export function obscuraContactUrl(): string {
+  const raw = env("OBSCURA_USER_AGENT_CONTACT", "");
+  if (raw === "") return "";
+  if (/[\s\r\n]/.test(raw)) return "";
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return "";
+  }
+  if (url.protocol !== "https:") return "";
+  if (url.username !== "" || url.password !== "") return "";
+  if (url.hostname === "example.com" || raw.toLowerCase().startsWith(OBSCURA_PLACEHOLDER_CONTACT_PREFIX)) {
+    return "";
+  }
+  return raw;
+}
+
+/**
+ * Extra denylisted hosts (`OBSCURA_DOMAIN_DENYLIST_EXTRA`): comma-separated,
+ * trimmed, lower-cased; entries longer than 100 characters are dropped, and at
+ * most 50 entries are kept.
+ */
+export function obscuraDenylistExtra(): string[] {
+  const raw = process.env.OBSCURA_DOMAIN_DENYLIST_EXTRA;
+  if (!raw || raw.trim() === "") return [];
+  const out: string[] = [];
+  for (const part of raw.split(",")) {
+    const entry = part.trim().toLowerCase();
+    if (entry === "" || entry.length > 100) continue;
+    if (!out.includes(entry)) out.push(entry);
+    if (out.length >= 50) break;
+  }
+  return out;
+}
+
+/** Minimum gap between page opens on one host (default 5000, 1000 to 60000). */
+export function obscuraDomainIntervalMs(): number {
+  return obscuraIntEnv("OBSCURA_DOMAIN_INTERVAL_MS", 5000, 1000, 60000);
+}
+
+/** Maximum parallel page renders (default 2, 1 to 4). */
+export function obscuraMaxConcurrency(): number {
+  return obscuraIntEnv("OBSCURA_MAX_CONCURRENCY", 2, 1, 4);
+}
+
+/** Per-page timeout in ms (default 6000, 1000 to 10000). */
+export function obscuraPageTimeoutMs(): number {
+  return obscuraIntEnv("OBSCURA_PAGE_TIMEOUT_MS", 6000, 1000, 10000);
+}
+
+/** Total extraction budget in ms (default 6000, 1000 to 10000). */
+export function obscuraMaxBudgetMs(): number {
+  return obscuraIntEnv("OBSCURA_MAX_BUDGET_MS", 6000, 1000, 10000);
+}
+
+/** Success cache TTL in ms (default 86400000, 60000 to 604800000). */
+export function obscuraCacheTtlMs(): number {
+  return obscuraIntEnv("OBSCURA_CACHE_TTL_MS", 86400000, 60000, 604800000);
+}
+
+/** Block/failure marker TTL in ms (default 21600000, 60000 to 21600000). */
+export function obscuraBlockTtlMs(): number {
+  return obscuraIntEnv("OBSCURA_BLOCK_TTL_MS", 21600000, 60000, 21600000);
+}
+
+/** Resolved Obscura settings, available only when the feature is fully configured. */
+export interface ObscuraRuntimeConfig {
+  baseUrl: string;
+  token: string;
+  header: { name: string; value: string } | null;
+  contact: string;
+  denylistExtra: string[];
+  domainIntervalMs: number;
+  maxConcurrency: number;
+  pageTimeoutMs: number;
+  maxBudgetMs: number;
+  cacheTtlMs: number;
+  blockTtlMs: number;
+}
+
+/**
+ * Returns the runtime config, or `null` unless the flag is on, the base URL and
+ * token are valid, and the contact URL is configured (not the placeholder).
+ */
+export function obscuraRuntimeConfig(): ObscuraRuntimeConfig | null {
+  if (!obscuraEnabled()) return null;
+  const baseUrl = obscuraBaseUrl();
+  const token = obscuraAuthToken();
+  const contact = obscuraContactUrl();
+  if (baseUrl === "" || token === "" || contact === "") return null;
+  return {
+    baseUrl,
+    token,
+    header: obscuraSecretHeader(),
+    contact,
+    denylistExtra: obscuraDenylistExtra(),
+    domainIntervalMs: obscuraDomainIntervalMs(),
+    maxConcurrency: obscuraMaxConcurrency(),
+    pageTimeoutMs: obscuraPageTimeoutMs(),
+    maxBudgetMs: obscuraMaxBudgetMs(),
+    cacheTtlMs: obscuraCacheTtlMs(),
+    blockTtlMs: obscuraBlockTtlMs(),
+  };
+}

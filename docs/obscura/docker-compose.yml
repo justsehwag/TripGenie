@@ -1,0 +1,152 @@
+# SearXNG + Obscura (browser extraction) deployment sample. Placeholders only.
+# Runs on EC2, ECS or a VPS OUTSIDE AWS Amplify.
+#
+# Only the "proxy" service publishes host ports (80, 443). searxng, obscura and
+# sidecar have NO "ports:" section and are reachable only on the internal
+# "tripgenie-internal" network. Obscura is never reachable from the internet; the
+# app talks to the sidecar through Caddy (/obscura/*), the sidecar talks to
+# Obscura over CDP on this network.
+#
+# Secrets come from an untracked ".env" file next to this file (or SSM on EC2):
+#   SEARXNG_SECRET_HEADER_VALUE=CHANGE_ME_SEARXNG_PROXY_SECRET
+#   OBSCURA_SECRET_HEADER_VALUE=CHANGE_ME_OBSCURA_PROXY_SECRET
+#   OBSCURA_AUTH_TOKEN=CHANGE_ME_APP_BEARER_TOKEN_AT_LEAST_32_CHARS
+#   OBSCURA_CDP_TOKEN=CHANGE_ME_CDP_TOKEN_AT_LEAST_32_CHARS_DIFFERENT_FROM_AUTH
+# OBSCURA_AUTH_TOKEN is the Bearer token the app sends to the sidecar.
+# OBSCURA_CDP_TOKEN is a separate secret shared only by the obscura and sidecar
+# services; it never leaves the host and must not equal OBSCURA_AUTH_TOKEN.
+# Compose refuses to start when one of them is unset.
+
+services:
+  searxng:
+    image: searxng/searxng:latest   # pin a specific version/digest in production
+    restart: unless-stopped
+    # No "ports:" section on purpose.
+    expose:
+      - "8080"
+    volumes:
+      # Reused unchanged from the SearXNG deployment.
+      - ../searxng/settings.yml:/etc/searxng/settings.yml:ro
+    environment:
+      - SEARXNG_BASE_URL=https://search.example.com/
+    networks:
+      - tripgenie-internal
+    cap_drop:
+      - ALL
+    cap_add:                        # needed by the SearXNG entrypoint
+      - CHOWN
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+
+  obscura:
+    # Non-stealth build only (no "-stealth" tag). Replace the placeholder with a
+    # real released tag or, better, a digest (image@sha256:...) before deploying.
+    image: h4ckf0r0day/obscura:CHANGE_ME_PINNED_TAG_OR_DIGEST
+    restart: unless-stopped
+    # No "ports:" section on purpose. 9222 is visible to the sidecar only.
+    expose:
+      - "9222"
+    # --obey-robots on every start. No --stealth, no --proxy, and
+    # OBSCURA_ALLOW_PRIVATE_NETWORK is NOT set, so the SSRF guard stays on.
+    # NOTE: Obscura refuses a non-loopback bind unless OBSCURA_CDP_TOKEN has at
+    # least 32 bytes. The README's Docker example publishes 9222 from the image
+    # with only OBSCURA_CDP_TOKEN set and no bind flag, and its `serve` flag
+    # table lists no host option; docs/Environment-variables.md only shows
+    # `serve --host 0.0.0.0` for a non-loopback bind. The docs do not state the
+    # image's default bind address. The image's Dockerfile sets
+    # CMD ["serve", "--port", "9222", "--host", "0.0.0.0"], and this command
+    # replaces that CMD, so "--host", "0.0.0.0" is repeated here.
+    command: ["serve", "--port", "9222", "--host", "0.0.0.0", "--workers", "2", "--obey-robots"]
+    user: "65532:65532"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    environment:
+      - OBSCURA_CDP_TOKEN=${OBSCURA_CDP_TOKEN:?set OBSCURA_CDP_TOKEN in .env}
+      # Page limits (ms). Navigation and script limits are at or below the
+      # per-page timeout (OBSCURA_PAGE_TIMEOUT_MS, default 6000); the CDP command
+      # timeout is above the navigation timeout.
+      - OBSCURA_NAV_TIMEOUT_MS=5000
+      - OBSCURA_SCRIPT_DEADLINE_MS=3000
+      - OBSCURA_FETCH_TIMEOUT_MS=5000
+      - OBSCURA_CDP_COMMAND_TIMEOUT_MS=7000
+    networks:
+      - tripgenie-internal
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    cpus: 1.0
+    pids_limit: 256
+
+  sidecar:
+    image: node:22-alpine           # pin a specific version/digest in production
+    restart: unless-stopped
+    depends_on:
+      - obscura
+    # No "ports:" section on purpose. 8787 is visible to the proxy only.
+    expose:
+      - "8787"
+    command: ["node", "/app/server.mjs"]
+    user: "65532:65532"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    volumes:
+      - ./sidecar/server.mjs:/app/server.mjs:ro
+    environment:
+      - SIDECAR_PORT=8787
+      # Bearer token the app sends (Authorization: Bearer ...).
+      - OBSCURA_AUTH_TOKEN=${OBSCURA_AUTH_TOKEN:?set OBSCURA_AUTH_TOKEN in .env}
+      # Separate secret, sent only to Obscura on the CDP WebSocket.
+      - OBSCURA_CDP_TOKEN=${OBSCURA_CDP_TOKEN:?set OBSCURA_CDP_TOKEN in .env}
+      - OBSCURA_CDP_URL=ws://obscura:9222
+      # Hard concurrency cap (429 above it). Keep equal to OBSCURA_MAX_CONCURRENCY
+      # on the app side or lower.
+      - SIDECAR_MAX_CONCURRENCY=2
+    networks:
+      - tripgenie-internal
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+
+  proxy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - searxng
+      - sidecar
+    ports:
+      - "443:443"
+      - "80:80"                     # ACME HTTP challenge / redirect to https
+    environment:
+      # Must equal SEARXNG_SECRET_HEADER_VALUE / OBSCURA_SECRET_HEADER_VALUE on the app side.
+      - SEARXNG_SECRET_HEADER_VALUE=${SEARXNG_SECRET_HEADER_VALUE:?set SEARXNG_SECRET_HEADER_VALUE in .env}
+      - OBSCURA_SECRET_HEADER_VALUE=${OBSCURA_SECRET_HEADER_VALUE:?set OBSCURA_SECRET_HEADER_VALUE in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      - tripgenie-internal
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE            # bind 80 and 443
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  tripgenie-internal:
+    driver: bridge
+
+volumes:
+  caddy-data:
+  caddy-config:

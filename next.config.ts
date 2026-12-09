@@ -31,6 +31,21 @@ const passthrough = [
   "SEARXNG_SECRET_HEADER_NAME",
   "SEARXNG_SECRET_HEADER_VALUE",
   "TRIPGENIE_SEARXNG_ENABLED",
+  // Obscura browser extraction (server-only; read by lib/config.ts obscura*
+  // accessors, never imported by a "use client" module).
+  "TRIPGENIE_OBSCURA_ENABLED",
+  "OBSCURA_BASE_URL",
+  "OBSCURA_AUTH_TOKEN",
+  "OBSCURA_SECRET_HEADER_NAME",
+  "OBSCURA_SECRET_HEADER_VALUE",
+  "OBSCURA_USER_AGENT_CONTACT",
+  "OBSCURA_DOMAIN_DENYLIST_EXTRA",
+  "OBSCURA_DOMAIN_INTERVAL_MS",
+  "OBSCURA_MAX_CONCURRENCY",
+  "OBSCURA_PAGE_TIMEOUT_MS",
+  "OBSCURA_MAX_BUDGET_MS",
+  "OBSCURA_CACHE_TTL_MS",
+  "OBSCURA_BLOCK_TTL_MS",
   // Web-grounded pricing flag (server-only; read by lib/config.ts accessor).
   "TRIPGENIE_WEB_PRICING_ENABLED",
   // Account sync (server-only; DynamoDB tables, Cognito hosted domain, session).

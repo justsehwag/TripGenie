@@ -60,6 +60,7 @@ import { fitSequence, mealKind, parseArrivalMin, scheduleBatch, type DaySpec, ty
 import { destinationCentre } from "./verification-cache";
 import { correctDestinationName } from "@/lib/destination-correct";
 import { isMustSee } from "./popularity";
+import { obscuraEnrichDeps, obscuraInputFields } from "@/lib/obscura/wiring";
 
 export interface PlacesFirstDeps {
   /** Planner only. Absent: planner is "fallback". */
@@ -419,6 +420,7 @@ async function execute(
         name: c.name,
         primaryType: c.primaryType,
         kind: mealKind(c) ? "meal" : "sight",
+        ...obscuraInputFields(c),
       });
     }
   }
@@ -430,7 +432,7 @@ async function execute(
       enrichment = await enrichStops(
         enrichInputs,
         { destination, budgetLevel: context.budgetLevel },
-        { ...(deps.enrichment ?? {}), now, budgetMs },
+        { ...obscuraEnrichDeps(), ...(deps.enrichment ?? {}), now, budgetMs },
       );
     }
   } catch {

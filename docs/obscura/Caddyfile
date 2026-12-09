@@ -1,0 +1,47 @@
+# Reverse proxy (Caddy 2) for SearXNG and the Obscura sidecar. Placeholders only.
+# One site, one TLS certificate (issued and renewed automatically).
+#
+# - /obscura/*  needs X-TripGenie-Obscura-Key = $OBSCURA_SECRET_HEADER_VALUE.
+#               The prefix is stripped, so the app's {base}/v1/render reaches the
+#               sidecar as /v1/render (sidecar:8787). The sidecar still checks its
+#               own Bearer token.
+# - everything else needs X-TripGenie-Search-Key = $SEARXNG_SECRET_HEADER_VALUE
+#               and goes to SearXNG (/search and the other SearXNG paths).
+# - A missing or wrong header gets 403 before anything is forwarded.
+# Header names must match OBSCURA_SECRET_HEADER_NAME / SEARXNG_SECRET_HEADER_NAME.
+
+search.example.com {
+	encode zstd gzip
+
+	@obscura path /obscura /obscura/*
+	handle @obscura {
+		@obscuraAuthorized header X-TripGenie-Obscura-Key {$OBSCURA_SECRET_HEADER_VALUE}
+
+		handle @obscuraAuthorized {
+			# The render request body is a small JSON document.
+			request_body {
+				max_size 16KB
+			}
+			uri strip_prefix /obscura
+			reverse_proxy sidecar:8787
+		}
+
+		handle {
+			respond "Forbidden" 403
+		}
+	}
+
+	@authorized header X-TripGenie-Search-Key {$SEARXNG_SECRET_HEADER_VALUE}
+
+	handle @authorized {
+		request_body {
+			max_size 64KB
+		}
+		reverse_proxy searxng:8080
+	}
+
+	# Missing or wrong header: reject, nothing is forwarded.
+	handle {
+		respond "Forbidden" 403
+	}
+}
